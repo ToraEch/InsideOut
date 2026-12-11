@@ -24,8 +24,8 @@ def _modules():
     if _MODULES is None:
         from . import prefs, props
         from .ui import ops, panels, workspace
-        from .wrap import body_fit, face, film, package, textures, viewpaint
-        _MODULES = [prefs, props, ops, film, package, textures, viewpaint, face, body_fit, workspace, panels]
+        from .wrap import body_fit, correctives, face, film, package, textures, viewpaint
+        _MODULES = [prefs, props, ops, film, package, textures, viewpaint, face, body_fit, correctives, workspace, panels]
     return _MODULES
 
 

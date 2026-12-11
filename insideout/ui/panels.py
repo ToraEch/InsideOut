@@ -281,6 +281,21 @@ class IO_PT_rig(_TabPanel, bpy.types.Panel):
                 op = grid.operator("insideout.pose_test", text=label, icon=icon,
                                    depress=rig.insideout.pose_test == pid)
                 op.pose = pid
+        header, body = layout.panel("io_rig_correctives", default_closed=True)
+        header.label(text="Correctives", icon='SHAPEKEY_DATA')
+        if body:
+            from ..wrap import correctives
+            names = correctives.correctives(rig)
+            wrap(body, context, "Pose the rig, select the driving bones, add a corrective and sculpt the fix. "
+                 "Solve blends the fixes across every pose.")
+            row = body.row(align=True)
+            row.operator("insideout.corrective_add", icon='ADD')
+            row.operator("insideout.correctives_solve", icon='DRIVER')
+            keys = rig.insideout.body.data.shape_keys if rig.insideout.body else None
+            col = body.column(align=True)
+            for n in names:
+                if keys and n in keys.key_blocks:
+                    col.prop(keys.key_blocks[n], "value", text=n[len(correctives.PREFIX):], slider=True)
         header, body = layout.panel("io_rig_publish", default_closed=False)
         header.label(text="Publish", icon='EXPORT')
         if body:
