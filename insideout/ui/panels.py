@@ -202,6 +202,8 @@ class IO_PT_sliders(_TabPanel, bpy.types.Panel):
             return
         if tab == "FACE" and not rig.insideout.search:
             _draw_face_shapes(self.layout, context, rig)
+        if tab == "BODY" and not rig.insideout.search:
+            _draw_body_fit(self.layout, context, rig)
         _draw_groups(self.layout, context, rig, tab)
 
 
@@ -237,6 +239,27 @@ def _draw_face_shapes(layout, context, rig):
             col = b.column(align=True)
             for n in group:
                 col.prop(keys[n], "value", text=n, slider=True)
+
+
+def _draw_body_fit(layout, context, rig):
+    from ..wrap import body_fit
+    char = rig.insideout
+    keys = char.body.data.shape_keys if char.body else None
+    fitted = bool(keys and keys.key_blocks.get(body_fit.FIT_KEY))
+    header, body = layout.panel("io_body_fit", default_closed=True)
+    header.label(text="Fit to Mesh", icon='MOD_SHRINKWRAP')
+    if not body:
+        return
+    body.prop(char, "fit_target")
+    row = body.row(align=True)
+    row.scale_y = 1.3
+    row.operator("insideout.body_fit", icon='MOD_SHRINKWRAP')
+    if fitted:
+        row.operator("insideout.body_fit_clear", text="", icon='X')
+        body.prop(keys.key_blocks[body_fit.FIT_KEY], "value", text="Fit Detail", slider=True)
+    else:
+        wrap(body, context, "Sets the sliders to match a scan or sculpt in the A-pose, then stores what "
+             "sliders can't reach as the IO_Fit shape key.")
 
 
 class IO_PT_rig(_TabPanel, bpy.types.Panel):

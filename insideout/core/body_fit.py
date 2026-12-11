@@ -56,7 +56,7 @@ def _local_columns(base, values: np.ndarray) -> np.ndarray:
 
 def fit_sliders(base, target: np.ndarray, target_faces: np.ndarray, phenotypes=None, local_changes=None,
                 iterations: int = 10, use: np.ndarray | None = None, local_reg: float = 0.02,
-                pheno_reg: float = 0.002, max_dist: float = 0.08, symmetric: bool = True) -> SliderFit:
+                pheno_reg: float = 0.002, max_dist: float = 0.08, symmetric: bool = True, shift=None) -> SliderFit:
     """Fit slider values so the base body matches ``target``. ``use``: base vertices that take
     part (default all); leave out eyes, teeth and anything the target does not have."""
     pl = list(base.phenotype_labels)
@@ -71,8 +71,8 @@ def fit_sliders(base, target: np.ndarray, target_faces: np.ndarray, phenotypes=N
         return base.rest_vertices(dict(zip(pl, ph)), {k: v for k, v in zip(ll, lc) if v}, symmetric=symmetric)
 
     hist = []
-    t = np.zeros(3)                                  # the target need not stand exactly where the base does
-    v = evaluate(ph, lc)
+    t = np.zeros(3) if shift is None else np.asarray(shift, float).copy()  # where the target stands
+    v = evaluate(ph, lc) + t
     for it in range(iterations):
         j, dist = nricp.nearest(v, target)
         nrm = tn[j]
