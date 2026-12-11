@@ -16,9 +16,9 @@ LOCAL = ["l-upperarm-fat-incr", "r-upperarm-fat-incr", "nose-trans-up", "measure
 def test_humanise():
     assert catalogue.humanise("l-ear-lobe-incr") == ("L", "ear", "Lobe", ("less", "more"))
     side, region, text, d = catalogue.humanise("nose-trans-up")
-    assert (side, region, text, d) == ("", "nose", "Move down to up", ("down", "up"))
+    assert (side, region, text, d) == ("", "nose", "Up / down", ("down", "up"))
     assert catalogue.humanise("nose-trans-out")[2] == "Shift sideways"
-    assert catalogue.humanise("l-ear-trans-out")[2] == "Move in to out"
+    assert catalogue.humanise("l-ear-trans-out")[2] == "In / out"
     assert catalogue.humanise("l-upperarm-fat-incr", "Arms")[2] == "Upper arm fat"
     assert catalogue.humanise("neck-scale-vert-incr")[2] == "Height"
     assert catalogue.humanise("l-eye-corner1-up")[2] == "Outer corner height"

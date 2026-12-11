@@ -228,6 +228,13 @@ class IO_OT_pose_test(bpy.types.Operator):
         if rig.insideout.rig_dirty and context.mode == 'OBJECT':
             builder.refit_rig(rig)
         apply_pose(rig, self.pose)
+        screen = getattr(context, "screen", None)
+        if screen is not None and not bpy.app.background:
+            from . import workspace  # keep the close-up on the posed head
+            _, closeups = workspace.view_areas(screen)
+            if closeups:
+                context.view_layer.update()
+                workspace.frame(screen, rig, "FACE" if rig.insideout.tab == "FACE" else "BODY", closeups_only=True)
         return {'FINISHED'}
 
 

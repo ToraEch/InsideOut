@@ -17,8 +17,6 @@ def slider_text(char, s):
         return f"Height ({char.height_cm:.0f} cm)"
     if s.key == "weight":
         return f"Body fat (BMI {char.bmi:.1f})"
-    if s.key == "muscle":
-        return f"Muscle ({char.mass_kg:.0f} kg)"
     return s.label
 
 
@@ -32,7 +30,9 @@ def _draw_slider(layout, char, s, rig):
     elif p.kind == 'PHENOTYPE':
         row.prop(p, "pct_uni", text=slider_text(char, s), slider=True)
     else:
-        row.prop(p, "pct_bi", text=slider_text(char, s), slider=True)
+        # two-way: a plain number field, because Blender fills slider bars from the left,
+        # which makes 0% look half full
+        row.prop(p, "pct_bi", text=slider_text(char, s), slider=False)
     row.prop(p, "locked", text="", icon='LOCKED' if p.locked else 'UNLOCKED', emboss=False)
 
 
@@ -43,8 +43,11 @@ def _draw_groups(layout, context, rig, tab):
     if not gs:
         layout.label(text="No sliders match the search", icon='VIEWZOOM')
         return
+    searching = bool(char.search)
     for g in gs:
-        header, body = layout.panel(f"io_{tab}_{g.name}", default_closed=g.name not in ("Shape", "Head", "Chest"))
+        # search results open by default (their own panel ids, so the normal open/closed state is kept)
+        pid = f"io_{tab}_{g.name}" + ("_found" if searching else "")
+        header, body = layout.panel(pid, default_closed=not searching and g.name not in ("Shape", "Head", "Chest"))
         hr = header.row(align=True)
         hr.label(text=f"{g.name}", icon=g.icon)
         sub = hr.row(align=True)
@@ -61,12 +64,24 @@ def _draw_groups(layout, context, rig, tab):
             _draw_slider(col, char, s, rig)
 
 
-def _draw_planned(layout, tab):
+def wrap(layout, context, text, icon='NONE'):
+    """Labels that wrap to the region width instead of being cut off."""
+    import textwrap
+    width = getattr(getattr(context, "region", None), "width", 300) or 300
+    scale = bpy.context.preferences.system.ui_scale if bpy.context.preferences else 1.0
+    chars = max(18, int(width / (7.0 * scale)) - 4)
+    col = layout.column(align=True)
+    for i, line in enumerate(textwrap.wrap(text, chars)):
+        col.label(text=line, icon=icon if i == 0 else ('BLANK1' if icon != 'NONE' else 'NONE'))
+    return col
+
+
+def _draw_planned(layout, tab, context=None):
     phase, sets = roadmap.PLANNED[tab]
     box = layout.box()
-    box.label(text=f"Arrives in phase {phase}", icon='TIME')
+    wrap(box, context, f"Arrives in phase {phase}. The sliders below are planned and shown greyed out.", icon='TIME')
     for name, items in sets:
-        header, body = layout.panel(f"io_plan_{tab}_{name}", default_closed=True)
+        header, body = layout.panel(f"io_plan_{tab}_{name}", default_closed=False)
         header.label(text=name, icon='DOT')
         if body:
             col = body.column(align=True)
@@ -108,10 +123,20 @@ class IO_PT_character(bpy.types.Panel):
         r.scale_y = 0.9
         r.label(text=f"BMI {char.bmi:.1f}", icon='DRIVER_DISTANCE')
         r.label(text=f"{char.age_years:.0f} years", icon='TIME')
-        # tab bar: icon + name, two rows so every tab is readable in a narrow sidebar
-        grid = layout.grid_flow(row_major=True, columns=4, even_columns=True, even_rows=True, align=True)
-        grid.scale_y = 1.25
-        grid.prop(char, "tab", expand=True)
+        # tab bar: icon + name in two rows; when the column is too narrow for names, icons only
+        wide = (getattr(context.region, "width", 400) or 400) / max(context.preferences.system.ui_scale, 0.5) > 330
+        col = layout.column(align=True)
+        col.scale_y = 1.25
+        ids = catalogue.TAB_IDS
+        for chunk in (ids[:4], ids[4:]):
+            row = col.row(align=True)
+            for t in chunk:
+                if wide:
+                    row.prop_enum(char, "tab", t)
+                else:
+                    row.prop_enum(char, "tab", t, text="")
+        if not wide:
+            layout.label(text=dict((t[0], t[1]) for t in catalogue.TABS)[char.tab])
         if char.tab in ("BODY", "FACE", "ANATOMY"):
             row = layout.row(align=True)
             row.prop(char, "search", text="", icon='VIEWZOOM')
@@ -175,7 +200,7 @@ class IO_PT_sliders(_TabPanel, bpy.types.Panel):
         if tab in roadmap.PLANNED and not rig.insideout.search:
             if tab == "ANATOMY":
                 _draw_groups(self.layout, context, rig, tab)
-            _draw_planned(self.layout, tab)
+            _draw_planned(self.layout, tab, context)
             return
         _draw_groups(self.layout, context, rig, tab)
 
@@ -227,9 +252,8 @@ class IO_PT_skin(bpy.types.Panel):
         if film.is_cc4_rig(rig):
             self._draw_lookdev(context, layout, rig)
         else:
-            box = layout.box()
-            box.label(text="Lookdev runs on CC4 characters now", icon='INFO')
-            box.label(text="InsideOut bodies get it in phase 4")
+            wrap(layout.box(), context, "Lookdev works on CC4 characters today. InsideOut bodies get it in "
+                 "phase 4.", icon='INFO')
         header, body = layout.panel("io_skin_texpass", default_closed=True)
         header.label(text="Prop texture pass", icon='TEXTURE')
         if body:
@@ -304,9 +328,8 @@ class IO_PT_hair(bpy.types.Panel):
         layout = self.layout
         rig = film.active_rig(context)
         if not film.is_cc4_rig(rig):
-            box = layout.box()
-            box.label(text="Strands from hair cards: CC4 characters now", icon='INFO')
-            box.label(text="Groom on InsideOut bodies arrives in phase 4")
+            wrap(layout.box(), context, "Strands from hair cards work on CC4 characters today. Groom on "
+                 "InsideOut bodies arrives in phase 4.", icon='INFO')
             return
         r = rig.insideout_groom
         header, body = layout.panel("io_hair_groom", default_closed=False)
@@ -355,7 +378,26 @@ def _timeline_strip(self, context):
         op.pose = pid
 
 
-CLASSES = (IO_PT_character, IO_PT_sliders, IO_PT_rig, IO_PT_skin, IO_PT_hair)
+SIDEBAR = (IO_PT_character, IO_PT_sliders, IO_PT_rig, IO_PT_skin, IO_PT_hair)
+
+# Twins in the Properties editor's Tool tab: the Character workspace shows the sliders there,
+# in a column as wide as we like (Blender gives add-ons no way to set the sidebar's width).
+DRAWN = set()  # space types the panels have drawn in; the real-UI CI check reads it
+
+
+def _twin(cls):
+    base = cls.draw
+
+    def draw(self, context):
+        DRAWN.add(context.space_data.type if context.space_data else "?")
+        base(self, context)
+    return type(cls.__name__.replace("IO_PT_", "IO_PT_props_"), (cls,), {
+        "bl_space_type": 'PROPERTIES', "bl_region_type": 'WINDOW', "bl_context": ".objectmode",
+        "bl_category": "", "draw": draw})
+
+
+PROPERTIES = tuple(_twin(c) for c in SIDEBAR)
+CLASSES = SIDEBAR + PROPERTIES
 
 
 def register():

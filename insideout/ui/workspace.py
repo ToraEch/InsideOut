@@ -8,10 +8,12 @@ WORKSPACE = "Character"
 
 # Layout plan (pure data, unit tested): how the duplicated Layout screen is changed.
 LAYOUT = {
-    "library": {"split_from": "VIEW_3D", "direction": 'VERTICAL', "factor": 0.18, "ui_type": 'ASSETS',
+    "library": {"split_from": "VIEW_3D", "direction": 'VERTICAL', "factor": 0.14, "ui_type": 'ASSETS',
                 "asset_library": 'LOCAL'},
-    "viewport": {"sidebar": True, "toolbar": False, "category": "InsideOut", "shading": 'MATERIAL'},
-    "closeup": {"replaces": 'PROPERTIES', "ui_type": 'VIEW_3D'},
+    # the sliders live in the Properties editor's Tool tab, a column wider than the sidebar can be
+    "viewport": {"sidebar": False, "toolbar": False, "category": "InsideOut", "shading": 'MATERIAL'},
+    "sliders": {"area": 'PROPERTIES', "context": 'TOOL', "absorbs": 'OUTLINER'},
+    "closeup": {"split_from": 'PROPERTIES', "direction": 'HORIZONTAL', "factor": 0.62, "ui_type": 'VIEW_3D'},
     "bottom": {"ui_type": 'TIMELINE'},
 }
 
@@ -59,18 +61,77 @@ def configure(window, screen):
     for a in screen.areas:
         if a.type == 'DOPESHEET_EDITOR' and a.y < view.y:
             a.ui_type = LAYOUT["bottom"]["ui_type"]
-    # the Properties editor becomes a face close-up view
-    for a in screen.areas:
-        if a.type == LAYOUT["closeup"]["replaces"]:
-            a.ui_type = LAYOUT["closeup"]["ui_type"]
-            sp = a.spaces.active
-            sp.show_region_ui = False
-            sp.show_region_toolbar = False
-            sp.overlay.show_floor = False
-            sp.overlay.show_axis_x = sp.overlay.show_axis_y = False
-            sp.shading.type = 'SOLID'
-            sp.shading.color_type = 'MATERIAL'
+    _right_column(window, screen)
+    _set_library(screen)
     return view
+
+
+def _right_column(window, screen):
+    """Outliner goes, Properties (Tool tab, our wide slider column) fills the right column,
+    and a face close-up view is split off its top."""
+    sl = LAYOUT["sliders"]
+    props = _biggest(screen, sl["area"])
+    if props is None:
+        return
+    for a in list(screen.areas):
+        if a.type == sl["absorbs"] and abs(a.x - props.x) < 4:
+            try:
+                with bpy.context.temp_override(window=window, screen=screen, area=a):
+                    bpy.ops.screen.area_close()
+            except RuntimeError:
+                a.ui_type = 'PROPERTIES'
+    props = _biggest(screen, sl["area"])
+    try:
+        props.spaces.active.context = sl["context"]
+    except TypeError:
+        pass
+    if any(a.type == 'VIEW_3D' and abs(a.x - props.x) < 4 for a in screen.areas):
+        return
+    cu = LAYOUT["closeup"]
+    before = set(screen.areas[:])
+    with bpy.context.temp_override(window=window, screen=screen, area=props,
+                                   region=next(r for r in props.regions if r.type == 'WINDOW')):
+        bpy.ops.screen.area_split(direction=cu["direction"], factor=cu["factor"])
+    new = [a for a in screen.areas if a not in before]
+    if not new:
+        return
+    top = max((props, new[0]), key=lambda a: a.y)
+    top.ui_type = cu["ui_type"]
+    bottom = new[0] if top is props else props
+    bottom.ui_type = 'PROPERTIES'
+    try:
+        bottom.spaces.active.context = sl["context"]
+    except TypeError:
+        pass
+    sp = top.spaces.active
+    sp.show_region_ui = False
+    sp.show_region_toolbar = False
+    sp.show_region_header = False
+    sp.overlay.show_floor = False
+    sp.overlay.show_axis_x = sp.overlay.show_axis_y = False
+    sp.overlay.show_bones = False  # no bone tips poking through the face
+    sp.overlay.show_extras = False
+    sp.shading.type = 'SOLID'
+    sp.shading.color_type = 'MATERIAL'
+
+
+def _set_library(screen, tries=20):
+    """Show only this file's assets. The browser's params exist only after its first draw,
+    so keep trying for a couple of seconds."""
+    lib = LAYOUT["library"]
+    for a in screen.areas:
+        if a.ui_type == lib["ui_type"]:
+            params = getattr(a.spaces.active, "params", None)
+            if params is None:
+                if tries > 0:
+                    bpy.app.timers.register(lambda: _set_library(screen, tries - 1), first_interval=0.1)
+                return None
+            try:
+                params.asset_library_reference = lib["asset_library"]
+                a.tag_redraw()
+            except (AttributeError, TypeError):
+                pass
+    return None
 
 
 def view_areas(screen):
@@ -82,16 +143,17 @@ def view_areas(screen):
     return main, [a for a in views if a is not main and a.width < main.width * 0.6]
 
 
-def frame(screen, rig, mode="BODY"):
+def frame(screen, rig, mode="BODY", closeups_only=False):
     """Frame the character: the main view on the body or the head, close-ups on the head."""
     from mathutils import Euler, Vector
     if rig is None or screen is None:
         return
     char = rig.insideout
     height = max(char.height_cm / 100.0, 0.5)
-    head = rig.data.bones.get("head")
-    head_pt = rig.matrix_world @ (head.head_local + Vector((0, 0, 0.09))) if head else \
+    head = rig.pose.bones.get("head")  # posed, so the close-up follows a squat or a twist
+    head_pt = rig.matrix_world @ (head.head + Vector((0, 0, 0.09))) if head else \
         rig.matrix_world @ Vector((0, 0, height * 0.9))
+    body_pt = rig.matrix_world @ Vector((0, 0, height * 0.5))
     front = Euler((1.5708, 0.0, 0.0)).to_quaternion()
     main, closeups = view_areas(screen)
 
@@ -103,13 +165,16 @@ def frame(screen, rig, mode="BODY"):
         r3d.view_perspective = 'PERSP'
         area.tag_redraw()
 
-    if main is not None:
+    if main is not None and not closeups_only:
         if mode == "FACE":
             aim(main, head_pt, 0.75)
         else:
-            aim(main, rig.matrix_world @ Vector((0, 0, height * 0.5)), height * 1.9)
-    for a in closeups:
-        aim(a, head_pt, 0.62)
+            aim(main, body_pt, height * 1.9)
+    for a in closeups:  # the close-up shows what the main view does not
+        if mode == "FACE":
+            aim(a, body_pt, height * 2.2)
+        else:
+            aim(a, head_pt, 0.62)
 
 
 class IO_OT_workspace_open(bpy.types.Operator):

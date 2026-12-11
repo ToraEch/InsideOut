@@ -86,9 +86,9 @@ REGION_GROUP = {
     "torso": ("BODY", "Torso", "MESH_CYLINDER"),
     "breast": ("BODY", "Chest", "MESH_UVSPHERE"),
     "stomach": ("BODY", "Torso", "MESH_CYLINDER"),
-    "hip": ("BODY", "Hips and pelvis", "MESH_TORUS"),
-    "pelvis": ("BODY", "Hips and pelvis", "MESH_TORUS"),
-    "buttocks": ("BODY", "Hips and pelvis", "MESH_TORUS"),
+    "hip": ("BODY", "Hips and pelvis", "MOD_CAST"),
+    "pelvis": ("BODY", "Hips and pelvis", "MOD_CAST"),
+    "buttocks": ("BODY", "Hips and pelvis", "MOD_CAST"),
     "bulge": ("ANATOMY", "Clothing proxy", "MOD_CLOTH"),
     "upperarm": ("BODY", "Arms", "BONE_DATA"),
     "lowerarm": ("BODY", "Arms", "BONE_DATA"),
@@ -98,7 +98,7 @@ REGION_GROUP = {
     "lowerleg": ("BODY", "Legs", "CON_KINEMATIC"),
     "lowerlegs": ("BODY", "Legs", "CON_KINEMATIC"),
     "leg": ("BODY", "Legs", "CON_KINEMATIC"),
-    "foot": ("BODY", "Feet", "SNAP_FACE"),
+    "foot": ("BODY", "Feet", "CON_FLOOR"),
 }
 MEASURE_GROUP = ("BODY", "Measurements", "DRIVER_DISTANCE")
 GROUP_ICON_OVERRIDE = {"Measurements": "DRIVER_DISTANCE", "Eyes": "HIDE_OFF", "Nose": "TRIA_DOWN",
@@ -172,7 +172,7 @@ MEASURE_WORDS = {"circ": "circumference", "dist": "distance", "upperarm": "upper
                  "upperleg": "thigh", "lowerleg": "calf", "napetowaist": "nape to waist",
                  "waisttohip": "waist to hip", "frontchest": "front chest", "height": "length"}
 BODY_WORDS = {"lowerlip": "lower lip", "upperlip": "upper lip", "fat": "fat", "muscle": "muscle"}
-MOVE = {"up": "Move down to up", "forward": "Move back to forward", "out": "Move in to out"}
+MOVE = {"up": "Up / down", "forward": "Forward / back", "out": "In / out"}
 CENTRED_OUT = "Shift sideways"
 # trailing direction word -> (negative end, positive end)
 DIRECTIONS = {

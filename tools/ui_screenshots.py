@@ -244,6 +244,13 @@ def _verify():
             FAILURES.append("identical screenshots: " + ", ".join(names))
     if "Character" not in bpy.data.workspaces:
         FAILURES.append("no 'Character' workspace")
+    from insideout.ui import panels
+    if 'PROPERTIES' not in panels.DRAWN:
+        FAILURES.append("the slider column (Properties editor, Tool tab) never drew the InsideOut panels")
+    scr = _win().screen
+    lib = [a for a in scr.areas if a.ui_type == 'ASSETS']
+    if not lib or lib[0].spaces.active.params is None or lib[0].spaces.active.params.asset_library_reference != 'LOCAL':
+        FAILURES.append("asset browser is not limited to this file's assets")
 
 
 @step
