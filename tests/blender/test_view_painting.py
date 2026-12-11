@@ -8,7 +8,6 @@ import bpy
 import numpy as np
 import pytest
 
-from insideout.core import texstack as ts
 from insideout.core import viewpaint as vp
 from insideout.wrap import textures
 from insideout.wrap import viewpaint as wvp
