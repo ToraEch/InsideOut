@@ -24,12 +24,31 @@ from ..core import udim
 from ..core import viewpaint as vp
 
 LAYER_MAP = "albedo_detail"
-DEFAULT_PROMPT = ("photograph of a person's bare head and face, realistic skin with pores, fine freckles and natural "
-                  "colour variation, flat even studio lighting, no shadows, no shine, neutral expression")
-DEFAULT_NEGATIVE = ("hair, hat, glasses, makeup, harsh shadows, specular highlights, rim light, coloured light, "
-                    "text, watermark, cartoon, painting, blurry")
-VIEW_SETS = {"4": ("front", "three_quarter_l", "three_quarter_r", "back"),
+DEFAULT_PROMPT = ("photograph of a completely bald person's head, realistic skin with pores, fine freckles and natural "
+                  "colour variation, flat even overcast lighting, no shadows, no shine, neutral expression, plain grey "
+                  "background")
+DEFAULT_NEGATIVE = ("hair, stubble, buzz cut, hat, glasses, makeup, harsh shadows, specular highlights, rim light, "
+                    "coloured light, text, watermark, cartoon, painting, blurry, extra face")
+# The model knows faces too well: views that look at the back or top of a head still get a face
+# painted in. The head sets therefore only use views that see the face; what they miss is filled.
+VIEW_SETS = {"3": ("front", "three_quarter_l", "three_quarter_r"),
+             "5": ("front", "three_quarter_l", "three_quarter_r", "profile_l", "profile_r"),
              "8": vp.DEFAULT_VIEWS}
+VIEW_TEXT = {"front": "front view, looking straight at the camera",
+             "three_quarter_l": "three-quarter view, head turned to the side",
+             "three_quarter_r": "three-quarter view, head turned to the side",
+             "profile_l": "side profile view", "profile_r": "side profile view",
+             "back": "view from directly behind, back of the head only, no face visible",
+             "top": "view from directly above, top of the head only, no face visible",
+             "under": "view from below the chin"}
+NO_FACE = ("back", "top")
+
+
+def view_prompt(name: str, prompt: str, negative: str) -> tuple[str, str]:
+    """The prompt for one view: where the camera is, then the user's prompt."""
+    p = f"{VIEW_TEXT.get(name, '')}, {prompt}".strip(", ")
+    n = f"{negative}, face, eyes, nose, mouth, lips" if name in NO_FACE else negative
+    return p, n
 TILE_ITEMS = [(str(t), f"{r.title()} ({t})", f"Paint the {r} tile") for r, t in udim.TILES.items()]
 
 
@@ -191,8 +210,9 @@ def run_views(nb, job: Job, workflow: str, prompt: str, negative: str, seed: int
     for i, v in enumerate(job.views):
         if progress:
             progress(i, len(job.views), v.name)
-        res = nb.generate(workflow=workflow, out_path=job.path("painted", v.name), prompt=prompt,
-                          negative=negative, refs=refs[:1], depth=job.path("depth", v.name),
+        vprompt, vneg = view_prompt(v.name, prompt, negative)
+        res = nb.generate(workflow=workflow, out_path=job.path("painted", v.name), prompt=vprompt,
+                          negative=vneg, refs=refs[:1], depth=job.path("depth", v.name),
                           normal=job.path("normal", v.name), lines=job.path("lines", v.name),
                           seed=seed, size=(job.size, job.size), holder="InsideOut", wait_s=wait_s)
         meta = res
@@ -269,9 +289,11 @@ def job_folder(g, rig, tile, seed) -> str:
 
 class IO_ViewPaintSettings(bpy.types.PropertyGroup):
     tile: bpy.props.EnumProperty(name="Tile", items=TILE_ITEMS, default="1001")
-    views: bpy.props.EnumProperty(name="Views", default="8", items=[
-        ("4", "4 views", "Front, both three-quarters and back: faster"),
-        ("8", "8 views", "Adds both profiles, top and under the chin: fewer gaps")])
+    views: bpy.props.EnumProperty(name="Views", default="5", items=[
+        ("3", "3 views", "Front and both three-quarters: fastest"),
+        ("5", "5 views", "Adds both profiles: the face and ears (recommended for the head)"),
+        ("8", "8 views", "Adds back, top and under: for the body tiles; on a head the model tends to paint "
+                         "extra faces")])
     resolution: bpy.props.EnumProperty(name="Texels", default="2048", items=[
         ("1024", "1K", "Quick look"), ("2048", "2K", "Matches what 1024 px views can resolve"),
         ("4096", "4K", "Slow; only with 1536 or 2048 px views")])

@@ -26,7 +26,7 @@ def _settings(tmp_path):
     g, s = bpy.context.scene.insideout_gen, bpy.context.scene.insideout_viewpaint
     g.out_dir = str(tmp_path)
     g.size = "1024"
-    s.views = "4"
+    s.views = "5"
     s.resolution = "1024"
     return g, s
 
@@ -69,7 +69,7 @@ def test_png_round_trip(tmp_path):
 
 def test_job_frames_the_head_and_writes_guides(tmp_path):
     rig = _char()
-    job = wvp.Job(rig, 1001, wvp.VIEW_SETS["4"], SIZE, str(tmp_path))
+    job = wvp.Job(rig, 1001, wvp.VIEW_SETS["5"], SIZE, str(tmp_path))
     job.write_guides()
     for v in job.views:
         for kind in ("depth", "normal", "lines"):
@@ -94,11 +94,11 @@ def test_job_refuses_an_empty_tile(tmp_path):
 
 def test_paint_and_bake_builds_a_layer(tmp_path):
     rig = _char()
-    job = wvp.Job(rig, 1001, wvp.VIEW_SETS["4"], SIZE, str(tmp_path / "run"))
+    job = wvp.Job(rig, 1001, wvp.VIEW_SETS["5"], SIZE, str(tmp_path / "run"))
     job.write_guides()
     nb = FakeNb(job)
     meta = wvp.run_views(nb, job, "sdxl_union_ipadapter", "p", "n", 7)
-    assert len(nb.calls) == 4 and nb.calls[0]["refs"] == []
+    assert len(nb.calls) == 5 and nb.calls[0]["refs"] == []
     assert all(c["refs"] == [job.path("painted", "front")] for c in nb.calls[1:])  # front is the style ref
     assert meta["meta"].endswith(".json")
     b, path = wvp.bake(rig, job, 128, "AI paint test", meta={"workflow": "sdxl_union_ipadapter"})
@@ -147,7 +147,7 @@ def test_operator_blocking_run_with_fake_model(tmp_path, monkeypatch):
     g.workflow = "sdxl_union_ipadapter"
     g.for_shipping = True
     assert bpy.ops.insideout.viewpaint(blocking=True) == {'FINISHED'}
-    assert "Painted 4 views" in s.status and not s.busy
+    assert "Painted 5 views" in s.status and not s.busy
     la = [la for la in textures.stack(rig).layers if la.kind == "AI_PAINT"]
     assert la and la[0].shipping
     # bake again from the files on disk
@@ -202,7 +202,7 @@ def test_cli_paint_views_bake_only(tmp_path, monkeypatch):
     from insideout import cli
     rig = _char()
     g, s = _settings(tmp_path)
-    job = wvp.Job(rig, 1001, wvp.VIEW_SETS["4"], 96, wvp.job_folder(g, rig, "1001", 0))
+    job = wvp.Job(rig, 1001, wvp.VIEW_SETS["5"], 96, wvp.job_folder(g, rig, "1001", 0))
     job.write_guides()
     nb = FakeNb(job)
     wvp.run_views(nb, job, "hand", "", "", 0)
@@ -214,8 +214,16 @@ def test_cli_paint_views_bake_only(tmp_path, monkeypatch):
     monkeypatch.setattr(film, "workflow_items", lambda: [("sdxl_union_ipadapter", "", "", 'NONE', 0)])
     with pytest.raises(SystemExit):
         cli.main(["paint-views", "--rig", "Nope", "--dir", str(tmp_path)])
-    rep = cli.main(["paint-views", "--rig", rig.name, "--dir", str(tmp_path), "--views", "4", "--res", "1024",
+    rep = cli.main(["paint-views", "--rig", rig.name, "--dir", str(tmp_path), "--views", "5", "--res", "1024",
                     "--bake-only"])
-    assert rep["result"] == ["FINISHED"] and "Baked 4 views" in rep["status"]
+    assert rep["result"] == ["FINISHED"] and "Baked 5 views" in rep["status"]
     la = [la for la in textures.stack(rig).layers if la.kind == "AI_PAINT"]
     assert la and la[0].shipping  # hand-painted views ship
+
+
+def test_view_prompts_keep_faces_off_the_back():
+    p, n = wvp.view_prompt("back", "skin", "blurry")
+    assert "no face" in p and p.endswith("skin") and "face" in n and n.startswith("blurry")
+    p, n = wvp.view_prompt("front", "skin", "blurry")
+    assert p.startswith("front view") and n == "blurry"
+    assert set(wvp.VIEW_SETS["5"]) & set(wvp.NO_FACE) == set()

@@ -1,0 +1,307 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""ICT-FaceKit face shapes on any head, numpy only.
+
+1. ``align``: a similarity from anchors both heads have (eyeball centres, teeth
+   centre, nose tip) puts the ICT face on the target head.
+2. ``fit_face``: non-rigid ICP (core.nricp) fits ICT's face and head skin onto the
+   target's head surface. Inner parts (mouth socket, gums, teeth, eyes) are carried
+   along by the skin's displacement field.
+3. ``transfer``: every target vertex finds its closest point on the fitted ICT
+   surface (skin and mouth socket), and each expression's displacement there,
+   rotated and scaled into the target, becomes that vertex's shape-key delta.
+
+Expression names follow ARKit (eyeBlinkLeft ... ; Left is the character's left)."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+from . import nricp
+
+DATA = Path(__file__).resolve().parent.parent / "data" / "ict_face.npz"
+
+
+def arkit_name(ict: str) -> str:
+    """ICT 'eyeBlink_L' -> ARKit 'eyeBlinkLeft'."""
+    if ict.endswith("_L"):
+        return ict[:-2] + "Left"
+    if ict.endswith("_R"):
+        return ict[:-2] + "Right"
+    return ict
+
+
+class IctFace:
+    """The baked ICT-FaceKit light model (tools/bake_ict_face.py), in Anny's frame."""
+
+    def __init__(self, arrays):
+        self.a = arrays
+        self.neutral = arrays["neutral"]
+        self.faces = arrays["faces"]
+        self.expression_names = [str(n) for n in arrays["expression_names"]]
+        self.expressions = arrays["expressions"]
+        self.landmarks = arrays["landmarks"]
+        self.parts = {str(n): (int(r[0]), int(r[1]) + 1) for n, r in zip(arrays["part_names"], arrays["part_ranges"])}
+
+    @classmethod
+    def load(cls, path=DATA):
+        try:
+            with np.load(path) as z:
+                return cls({k: z[k] for k in z.files})
+        except FileNotFoundError:
+            raise
+        except Exception as e:  # truncated download, wrong file
+            raise ValueError(f"{path} is not a baked ICT face: {e}") from e
+
+    def part(self, name) -> slice:
+        a, b = self.parts[name]
+        return slice(a, b)
+
+    def part_faces(self, *names) -> np.ndarray:
+        """Faces whose vertices all lie in the named parts (indices unchanged)."""
+        keep = np.zeros(len(self.neutral), bool)
+        for n in names:
+            keep[self.part(n)] = True
+        f = self.faces
+        ok = keep[f[:, 0]] & keep[f[:, 1]] & keep[f[:, 2]] & ((f[:, 3] < 0) | keep[np.maximum(f[:, 3], 0)])
+        return f[ok]
+
+    def centre(self, name) -> np.ndarray:
+        return self.neutral[self.part(name)].mean(0)
+
+    @property
+    def nose_tip(self) -> int:
+        return int(self.landmarks[30])
+
+    @property
+    def skin_count(self) -> int:
+        return self.parts["head_neck"][1]
+
+
+# ---------------------------------------------------------------- the target head
+
+
+def components(faces: np.ndarray, n: int) -> list[np.ndarray]:
+    """Connected components (vertex index arrays), largest first."""
+    par = np.arange(n)
+
+    def find(a):
+        r = a
+        while par[r] != r:
+            r = par[r]
+        while par[a] != r:
+            par[a], a = r, par[a]
+        return r
+
+    for f in np.asarray(faces):
+        r = find(int(f[0]))
+        for x in f[1:]:
+            if x >= 0:
+                par[find(int(x))] = r
+    roots = np.array([find(i) for i in range(n)])
+    ids, counts = np.unique(roots, return_counts=True)
+    return [np.nonzero(roots == r)[0] for r in ids[np.argsort(-counts, kind="stable")]]
+
+
+@dataclass
+class Head:
+    vertices: np.ndarray       # indices of the head-surface vertices in the full mesh
+    faces: np.ndarray          # head faces, indexing ``vertices``
+    anchors: dict              # eye_l, eye_r, teeth, nose_tip positions
+    inner: np.ndarray          # the base mesh's own eye and teeth vertices
+
+
+def find_head(verts: np.ndarray, faces: np.ndarray, head_faces: np.ndarray) -> Head:
+    """The head surface and its anchors on a body like the MakeHuman base: one big
+    skin component plus two small eyeballs and a teeth / tongue component.
+    ``head_faces``: bool per face, True on the head (e.g. its UDIM tile)."""
+    comps = components(faces, len(verts))
+    if len(comps) < 3:
+        raise ValueError("expected separate eyeball meshes on the base head")
+    body, rest = comps[0], comps[1:]
+    sizes = sorted(len(c) for c in rest)
+    eyes = [c for c in rest if len(c) == sizes[0]][:2]
+    if len(eyes) < 2:
+        raise ValueError("could not find two eyeballs")
+    eyes.sort(key=lambda c: -verts[c, 0].mean())      # character's left (+X) first
+    others = [c for c in rest if not any(c is e for e in eyes)]
+    eye_l, eye_r = verts[eyes[0]].mean(0), verts[eyes[1]].mean(0)
+    inner = np.concatenate(eyes + others)
+    on_body = np.zeros(len(verts), bool)
+    on_body[body] = True
+    f = np.asarray(faces)
+    hf = f[np.asarray(head_faces, bool) & on_body[np.maximum(f, 0)].all(1)]
+    idx = np.unique(hf[hf >= 0])
+    remap = -np.ones(len(verts), np.int64)
+    remap[idx] = np.arange(len(idx))
+    cf = np.where(hf >= 0, remap[np.maximum(hf, 0)], -1)
+    if others:
+        teeth = verts[np.concatenate(others)].mean(0)
+    else:
+        teeth = (eye_l + eye_r) / 2 - np.array([0.0, 0.0, 0.07])
+    hv = verts[idx]
+    eyez = (eye_l[2] + eye_r[2]) / 2
+    cand = np.nonzero((np.abs(hv[:, 0]) < 0.01) & (hv[:, 2] < eyez) & (hv[:, 2] > teeth[2]))[0]
+    if not len(cand):
+        raise ValueError("could not find the nose tip on this head")
+    nose = hv[cand[hv[cand, 1].argmin()]]               # most forward (-Y) point on the midline
+    return Head(idx, cf, dict(eye_l=eye_l, eye_r=eye_r, teeth=teeth, nose_tip=nose), inner)
+
+
+# ---------------------------------------------------------------- fitting
+
+
+@dataclass
+class FaceFit:
+    similarity: tuple            # (s, R, t) ICT -> target
+    points: np.ndarray           # all ICT vertices, fitted into the target head
+    residual: float              # median skin distance to the target surface (m)
+
+
+def carry(old: np.ndarray, new: np.ndarray, query: np.ndarray, k: int = 8) -> np.ndarray:
+    """Move ``query`` points with the displacement of their k nearest ``old`` points."""
+    disp = new - old
+    out = np.empty_like(query)
+    for s in range(0, len(query), 1024):
+        q = query[s:s + 1024]
+        d2 = ((q[:, None, :] - old[None, :, :]) ** 2).sum(2) if len(old) < 4096 else None
+        if d2 is None:
+            d2 = (q ** 2).sum(1)[:, None] - 2 * q @ old.T + (old ** 2).sum(1)[None, :]
+        nn = np.argpartition(d2, min(k, len(old) - 1), axis=1)[:, :k]
+        dd = np.sqrt(np.maximum(np.take_along_axis(d2, nn, 1), 0)) + 1e-6
+        w = 1 / dd
+        w /= w.sum(1, keepdims=True)
+        out[s:s + 1024] = q + (w[:, :, None] * disp[nn]).sum(1)
+    return out
+
+
+def align(ict: IctFace, eye_l, eye_r, teeth, nose_tip):
+    """Similarity from ICT's eyeball centres, teeth centre and nose tip to the target's."""
+    src = np.array([ict.centre("eyeball_l"), ict.centre("eyeball_r"), ict.centre("teeth"),
+                    ict.neutral[ict.nose_tip]])
+    dst = np.array([eye_l, eye_r, teeth, nose_tip], float)
+    return nricp.similarity(src, dst)
+
+
+def fit_face(ict: IctFace, target: np.ndarray, target_faces: np.ndarray, anchors: dict,
+             stiffness=(50.0, 20.0, 8.0, 3.0, 1.0)) -> FaceFit:
+    """Fit ICT's skin onto ``target`` (the head surface) and carry the inner parts along.
+    ``anchors``: eye_l, eye_r, teeth, nose_tip positions on the target head."""
+    sim = align(ict, anchors["eye_l"], anchors["eye_r"], anchors["teeth"], anchors["nose_tip"])
+    allp = nricp.apply(*sim, ict.neutral)
+    n = ict.skin_count
+    skin_faces = ict.part_faces("face", "head_neck")
+    res = nricp.fit(allp[:n], skin_faces, target, target_faces,
+                    landmarks=[(ict.nose_tip, np.asarray(anchors["nose_tip"], float))], align=False,
+                    stiffness=stiffness)
+    out = allp.copy()
+    out[:n] = res.points
+    # inner parts ride along with the skin around them; rigid parts keep their shape
+    rest = np.arange(n, len(allp))
+    out[rest] = carry(allp[:n], res.points, allp[rest])
+    for part in ("eyeball_l", "eyeball_r", "teeth", "gums_tongue"):
+        sl = ict.part(part)
+        s, r, t = nricp.similarity(allp[sl], out[sl], scale=False)
+        out[sl] = nricp.apply(1.0, r, t, allp[sl])
+    return FaceFit(sim, out, res.residual)
+
+
+# ---------------------------------------------------------------- closest points and transfer
+
+
+def triangles(faces: np.ndarray) -> np.ndarray:
+    f = np.asarray(faces)
+    t = [f[:, [0, 1, 2]]]
+    if f.shape[1] == 4:
+        q = f[f[:, 3] >= 0]
+        t.append(q[:, [0, 2, 3]])
+    return np.concatenate(t)
+
+
+def _closest_on_triangles(p, a, b, c):
+    """Closest point barycentrics of p on triangles (a, b, c), all (m, 3) (Ericson's method)."""
+    ab, ac, ap = b - a, c - a, p - a
+    d1, d2 = (ab * ap).sum(1), (ac * ap).sum(1)
+    bp = p - b
+    d3, d4 = (ab * bp).sum(1), (ac * bp).sum(1)
+    cp = p - c
+    d5, d6 = (ab * cp).sum(1), (ac * cp).sum(1)
+    va = d3 * d6 - d5 * d4
+    vb = d5 * d2 - d1 * d6
+    vc = d1 * d4 - d3 * d2
+    denom = va + vb + vc
+    v = vb / np.where(np.abs(denom) < 1e-30, 1e-30, denom)
+    w = vc / np.where(np.abs(denom) < 1e-30, 1e-30, denom)
+    bary = np.stack([1 - v - w, v, w], 1)
+    # regions outside the face: fall back to clamping on edges / vertices
+    out = (bary < 0).any(1)
+    if out.any():
+        best = np.full(out.sum(), np.inf)
+        bb = np.zeros((out.sum(), 3))
+        pa, pb, pc, pp = a[out], b[out], c[out], p[out]
+        for (i, j), (x0, x1) in (((0, 1), (pa, pb)), ((1, 2), (pb, pc)), ((0, 2), (pa, pc))):
+            e = x1 - x0
+            tt = np.clip(((pp - x0) * e).sum(1) / np.maximum((e * e).sum(1), 1e-30), 0, 1)
+            q = x0 + tt[:, None] * e
+            d = ((pp - q) ** 2).sum(1)
+            better = d < best
+            best[better] = d[better]
+            row = np.zeros((better.sum(), 3))
+            row[:, i] = 1 - tt[better]
+            row[:, j] = tt[better]
+            bb[better] = row
+        bary[out] = bb
+    return bary
+
+
+def closest_points(query: np.ndarray, verts: np.ndarray, tris: np.ndarray, candidates: int = 12):
+    """(triangle index, barycentrics, distance) of each query point's closest surface point,
+    searching the triangles around its nearest vertices."""
+    vt = [[] for _ in range(len(verts))]
+    for ti, t in enumerate(tris):
+        for v in t:
+            vt[v].append(ti)
+    nearest_k = min(4, len(verts))
+    best_t = np.zeros(len(query), np.int64)
+    best_b = np.zeros((len(query), 3))
+    best_d = np.full(len(query), np.inf)
+    p2 = (verts ** 2).sum(1)
+    for s in range(0, len(query), 1024):
+        q = query[s:s + 1024]
+        d2 = (q ** 2).sum(1)[:, None] - 2 * q @ verts.T + p2[None]
+        nn = np.argpartition(d2, nearest_k - 1, axis=1)[:, :nearest_k]
+        for row in range(len(q)):
+            cand = sorted({t for v in nn[row] for t in vt[v]})[:candidates * nearest_k]
+            if not cand:
+                continue
+            tc = tris[cand]
+            pp = np.repeat(q[row:row + 1], len(cand), 0)
+            bb = _closest_on_triangles(pp, verts[tc[:, 0]], verts[tc[:, 1]], verts[tc[:, 2]])
+            pts = (bb[:, :, None] * verts[tc]).sum(1)
+            d = np.linalg.norm(pts - q[row], axis=1)
+            k = d.argmin()
+            best_t[s + row], best_b[s + row], best_d[s + row] = cand[k], bb[k], d[k]
+    return best_t, best_b, best_d
+
+
+def transfer(ict: IctFace, fit: FaceFit, target: np.ndarray, max_dist: float = 0.01,
+             names=None) -> dict[str, np.ndarray]:
+    """ARKit name -> (len(target), 3) displacement for each ICT expression.
+
+    Target vertices farther than ``max_dist`` from the fitted ICT skin or mouth socket
+    (the back of the head, the neck) get no motion; there is a soft falloff over the last
+    third so nothing tears."""
+    surf_faces = ict.part_faces("face", "head_neck", "mouth_socket")
+    tris = triangles(surf_faces)
+    t, b, d = closest_points(target, fit.points, tris)
+    fall = np.clip((max_dist - d) / (max_dist / 3), 0.0, 1.0)
+    s, r, _ = fit.similarity
+    corners = tris[t]                              # (n, 3)
+    out = {}
+    names = ict.expression_names if names is None else names
+    for name in names:
+        e = ict.expressions[ict.expression_names.index(name)]   # (N, 3) ICT frame deltas
+        delta = (b[:, :, None] * e[corners]).sum(1)              # (n, 3)
+        out[arkit_name(name)] = (s * delta @ r.T) * fall[:, None]
+    return out

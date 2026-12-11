@@ -161,7 +161,7 @@ def main(argv=None):
     v.add_argument("--new", default="", help="create a character with this name first")
     v.add_argument("--dir", required=True, help="output folder (guides, painted views, EXRs)")
     v.add_argument("--tile", type=int, default=1001)
-    v.add_argument("--views", choices=("4", "8"), default="8")
+    v.add_argument("--views", choices=("3", "5", "8"), default="5")
     v.add_argument("--size", type=int, choices=(1024, 1536, 2048), default=1024)
     v.add_argument("--res", type=int, choices=(1024, 2048, 4096), default=2048)
     v.add_argument("--seed", type=int, default=0)

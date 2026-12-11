@@ -233,19 +233,22 @@ def _sample(img: np.ndarray, x, y):
     return a * (1 - fy) + b * fy
 
 
-def project(tx: Texels, painted: list[tuple[Guides, np.ndarray]], power: float = 4.0, depth_tol: float = 0.004,
-            grazing: float = 0.15):
+def project(tx: Texels, painted: list[tuple[Guides, np.ndarray]], power: float = 8.0, depth_tol: float = 0.004,
+            grazing: float = 0.15, match: bool = True):
     """Blend painted views onto the tile's texels.
 
     Each view contributes where it sees the texel (its depth buffer agrees within
-    ``depth_tol`` metres) with weight (n . to_camera)^power, ignoring grazing angles.
+    ``depth_tol`` metres) with weight (n . to_camera)^power, ignoring grazing angles. A high
+    power lets the view that looks straight at a texel win, so features painted slightly
+    differently in each view do not average into a blur. With ``match`` every view's colour
+    is first scaled to agree with the first view where both see the same texels, which
+    hides exposure and white-balance differences between generations.
     Returns (colour (res, res, c), weight (res, res)) - weight 0 where no view saw it."""
     m = tx.mask
     p = tx.pos[m]
     n = tx.nrm[m]
     c = painted[0][1].shape[2] if painted else 3
-    acc = np.zeros((m.sum(), c))
-    wsum = np.zeros(m.sum())
+    cols, wts = [], []
     for g, img in painted:
         v = g.view
         x, y, z = v.project(p)
@@ -253,15 +256,45 @@ def project(tx: Texels, painted: list[tuple[Guides, np.ndarray]], power: float =
         inb = (x >= 0) & (x < w) & (y >= 0) & (y < h) & (z > 0)
         xi = np.clip(x.astype(int), 0, w - 1)
         yi = np.clip(y.astype(int), 0, h - 1)
-        vis = inb & (z <= g.depth[yi, xi] + depth_tol)
+        vis = inb & (z <= g.depth[yi, xi] + depth_tol) & g.mask[yi, xi]
         to_cam = v.position - p
         to_cam /= np.linalg.norm(to_cam, axis=1, keepdims=True)
         facing = (n * to_cam).sum(1)
         wt = np.where(vis & (facing > grazing), np.clip(facing, 0, 1) ** power, 0.0)
-        if not wt.any():
-            continue
-        col = _sample(img.astype(float), x[wt > 0], y[wt > 0])
-        acc[wt > 0] += col * wt[wt > 0, None]
+        col = np.zeros((len(p), c))
+        if wt.any():
+            col[wt > 0] = _sample(img.astype(float), x[wt > 0], y[wt > 0])
+        cols.append(col)
+        wts.append(wt)
+    if match and len(cols) > 1:
+        # chain the gains outward from the first view through whichever views overlap most
+        done = {0}
+        gains = {0: np.ones(c)}
+        while len(done) < len(cols):
+            best = None
+            for i in range(len(cols)):
+                if i in done:
+                    continue
+                for j in done:
+                    both = (wts[i] > 0) & (wts[j] > 0)
+                    if both.sum() >= 16 and (best is None or both.sum() > best[2]):
+                        best = (i, j, both.sum(), both)
+            if best is None:
+                for i in range(len(cols)):
+                    if i not in done:
+                        gains[i] = np.ones(c)
+                        done.add(i)
+                break
+            i, j, _, both = best
+            ref = np.median(cols[j][both] * gains[j], 0)
+            own = np.median(cols[i][both], 0)
+            gains[i] = np.clip(ref / np.maximum(own, 1e-4), 0.5, 2.0)
+            done.add(i)
+        cols = [col * gains[i] for i, col in enumerate(cols)]
+    acc = np.zeros((m.sum(), c))
+    wsum = np.zeros(m.sum())
+    for col, wt in zip(cols, wts):
+        acc += col * wt[:, None]
         wsum += wt
     out = np.zeros((tx.res, tx.res, c))
     weight = np.zeros((tx.res, tx.res))
@@ -271,6 +304,38 @@ def project(tx: Texels, painted: list[tuple[Guides, np.ndarray]], power: float =
     out[m] = tmp
     weight[m] = wsum
     return out, weight
+
+
+def sh_basis(n: np.ndarray) -> np.ndarray:
+    """Second-order real spherical harmonics (9) of unit normals (k, 3)."""
+    x, y, z = n[:, 0], n[:, 1], n[:, 2]
+    return np.stack([np.ones_like(x), x, y, z, x * y, x * z, y * z, x * x - y * y, 3 * z * z - 1], 1)
+
+
+def delight_view(img: np.ndarray, g: Guides, strength: float = 1.0) -> np.ndarray:
+    """Remove the painted-in lighting of one view: fit the image's luminance as a smooth
+    function of the surface normal (2nd-order spherical harmonics, the classic low-frequency
+    lighting model) and divide it out. Freckles and lips are not a function of the normal,
+    so they survive; the studio key, fill and falloff are."""
+    mask = g.mask
+    if mask.sum() < 32:
+        return img
+    nrm = g.normal_img[mask] * 2 - 1
+    nrm /= np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-9)
+    lum = img[..., :3][mask] @ np.array([0.2126, 0.7152, 0.0722])
+    A = sh_basis(nrm)
+    coef, *_ = np.linalg.lstsq(A, lum, rcond=None)
+    for _ in range(2):  # reweight: ignore strong outliers (eyes, brows, lips) in the lighting fit
+        r = lum - A @ coef
+        keep = np.abs(r) < 2.5 * np.std(r) + 1e-9
+        coef, *_ = np.linalg.lstsq(A[keep], lum[keep], rcond=None)
+    shade = A @ coef
+    target = shade.mean()
+    gain = target / np.maximum(shade, 0.05 * max(target, 1e-6))
+    gain = 1.0 + strength * (gain - 1.0)
+    out = img.astype(float).copy()
+    out[mask, :3] = img[mask, :3] * gain[:, None]
+    return out
 
 
 def fill(colour: np.ndarray, known: np.ndarray, region: np.ndarray, iterations: int = 400) -> np.ndarray:
@@ -404,6 +469,7 @@ def bake_tile(points, faces, face_uv, uv, tile: int, res: int, painted: list[tup
               delight_radius: int | None = None, albedo=None) -> Bake:
     """Painted views -> one tile of albedo_detail: project, fill, delight, normalise."""
     tx = texels(points, faces, face_uv, uv, tile, res)
+    painted = [(g, delight_view(img, g)) for g, img in painted]
     col, wt = project(tx, painted)
     seen = wt > 0
     filled = fill(col, seen, tx.mask)

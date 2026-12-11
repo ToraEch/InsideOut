@@ -178,3 +178,45 @@ def test_bake_tile_end_to_end(head):
     assert 0.0 <= b.detail.min() and b.detail.max() <= 2.0
     np.testing.assert_allclose(b.detail[b.texels.mask].mean(0), 1.0, atol=0.1)
     assert np.allclose(b.detail[~b.texels.mask & (b.detail.sum(-1) == 3.0)], 1.0)
+
+
+@needs_base
+def test_delight_view_removes_studio_light(head):
+    pts, faces, _, _, center = head
+    v = vp.orbit_views(center, 0.45, ("front",), size=(96, 96))[0]
+    g = vp.guides(pts, faces, None, v)
+    m = g.mask
+    n = g.normal_img[m] * 2 - 1
+    light = np.clip(n @ np.array([0.6, 0.5, 0.62]), 0, 1) * 0.8 + 0.25   # key from the upper left
+    albedo = np.full(m.shape + (3,), (0.6, 0.45, 0.4))
+    yy, xx = np.nonzero(m)
+    albedo[yy[::37], xx[::37]] = (0.3, 0.15, 0.1)                       # a few freckles
+    img = np.zeros(m.shape + (3,))
+    img[m] = albedo[m] * light[:, None]
+    out = vp.delight_view(img, g)
+    lit_spread = np.std(img[m][:, 0]) / img[m][:, 0].mean()
+    out_spread = np.std(out[m][:, 0]) / out[m][:, 0].mean()
+    assert out_spread < 0.5 * lit_spread
+    # freckles stay darker than their surroundings
+    fr = out[yy[::37], xx[::37], 0]
+    assert np.median(fr) < 0.7 * np.median(out[m][:, 0])
+
+
+@needs_base
+def test_project_matches_view_exposure_and_prefers_the_facing_view(head):
+    pts, faces, fuv, uv, center = head
+    tx = vp.texels(pts, faces, fuv, uv, 1001, 96)
+    tris, _ = vp.triangulate(faces)
+    painted = []
+    for k, v in enumerate(vp.orbit_views(center, 0.45, ("front", "profile_l", "profile_r"), size=(128, 128))):
+        g = vp.guides(pts, faces, None, v)
+        img = np.zeros(g.mask.shape + (3,))
+        m = g.mask
+        img[m] = field((g.bary[m][:, :, None] * pts[tris[g.tri[m]]]).sum(1)) * (1.0 if k == 0 else 1.4)
+        painted.append((g, img))
+    col, wt = vp.project(tx, painted)
+    seen = wt > 0
+    err = np.abs(col[seen] - field(tx.pos[seen]))
+    assert np.median(err) < 0.03       # the 1.4x brighter profiles were matched back
+    col2, _ = vp.project(tx, painted, match=False)
+    assert np.median(np.abs(col2[seen] - field(tx.pos[seen]))) > np.median(err)

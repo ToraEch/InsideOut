@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 
 import numpy as np
 
@@ -143,6 +144,27 @@ MELANIN_SIGMA = np.array([1.35, 2.15, 3.30])
 BLOOD_SIGMA = np.array([0.18, 1.10, 1.00])
 DEOXY_SIGMA = np.array([0.55, 0.95, 0.55])   # bluish-purple for cold / low oxygen
 BASE_ALBEDO = np.array([0.82, 0.72, 0.64])
+SKIN_FIT = Path(__file__).resolve().parent.parent / "data" / "skin_fit.json"
+SKIN_SOURCE = "hand-tuned"
+
+
+def _load_skin_fit(path=SKIN_FIT):
+    """Coefficients fitted to measured skin (tools/fit_skin_nist.py), when present."""
+    global MELANIN_SIGMA, BLOOD_SIGMA, DEOXY_SIGMA, BASE_ALBEDO, SKIN_SOURCE
+    try:
+        with open(path) as f:
+            d = json.load(f)
+        vals = [np.asarray(d[k], float) for k in ("sigma_m", "sigma_b", "sigma_deoxy", "base")]
+    except (OSError, ValueError, KeyError):
+        return False
+    if any(v.shape != (3,) or not np.isfinite(v).all() for v in vals) or (vals[1] < 0).any():
+        return False
+    MELANIN_SIGMA, BLOOD_SIGMA, DEOXY_SIGMA, BASE_ALBEDO = vals
+    SKIN_SOURCE = d.get("source", "fitted")
+    return True
+
+
+_load_skin_fit()
 
 
 def skin_albedo(melanin, blood, oxygen=1.0, detail=(1.0, 1.0, 1.0)) -> np.ndarray:

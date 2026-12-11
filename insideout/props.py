@@ -177,6 +177,9 @@ class InsideOutCharacter(bpy.types.PropertyGroup):
     random_amount: bpy.props.FloatProperty(name="Amount", min=0.0, max=1.0, default=0.35, subtype='FACTOR')
     random_seed: bpy.props.IntProperty(name="Seed", default=1, min=0)
     pose_test: bpy.props.StringProperty(name="Pose test", default="REST")
+    fit_target: bpy.props.PointerProperty(
+        type=bpy.types.Object, name="Target", poll=lambda self, o: o.type == 'MESH' and o != self.body,
+        description="Mesh to fit this character to: a scan or sculpt standing in the A-pose, facing -Y")
 
 
 CLASSES = (SliderParam, InsideOutCharacter)
