@@ -139,12 +139,12 @@ def frame(screen, rig, mode="BODY", closeups_only=False):
         if mode == "FACE":
             aim(main, head_pt, 0.75)
         else:
-            aim(main, body_pt, height * 1.9)
+            aim(main, body_pt, height * 1.45)
     for a in closeups:  # the close-up shows what the main view does not
         if mode == "FACE":
             aim(a, body_pt, height * 2.2)
         else:
-            aim(a, head_pt, 0.8)
+            aim(a, head_pt + Vector((0, 0, -0.06)), 0.7)
 
 
 class IO_OT_workspace_open(bpy.types.Operator):

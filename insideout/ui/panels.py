@@ -70,7 +70,7 @@ def wrap(layout, context, text, icon='NONE'):
     import textwrap
     width = getattr(getattr(context, "region", None), "width", 300) or 300
     scale = bpy.context.preferences.system.ui_scale if bpy.context.preferences else 1.0
-    chars = max(18, int(width / (7.0 * scale)) - 4)
+    chars = max(16, int(width / (8.5 * scale)) - 5)  # conservative: Blender cuts long labels with '…'
     col = layout.column(align=True)
     for i, line in enumerate(textwrap.wrap(text, chars)):
         col.label(text=line, icon=icon if i == 0 else ('BLANK1' if icon != 'NONE' else 'NONE'))
@@ -125,20 +125,14 @@ class IO_PT_character(bpy.types.Panel):
         r.scale_y = 0.9
         r.label(text=f"BMI {char.bmi:.1f}", icon='DRIVER_DISTANCE')
         r.label(text=f"{char.age_years:.0f} years", icon='TIME')
-        # tab bar: icon + name in two rows; when the column is too narrow for names, icons only
-        wide = (getattr(context.region, "width", 400) or 400) / max(context.preferences.system.ui_scale, 0.5) > 330
+        # tab bar: icon + name, in rows of 3, 2 and 2 so names fit a default-width sidebar
         col = layout.column(align=True)
-        col.scale_y = 1.25
+        col.scale_y = 1.2
         ids = catalogue.TAB_IDS
-        for chunk in (ids[:4], ids[4:]):
+        for chunk in (ids[:3], ids[3:5], ids[5:]):
             row = col.row(align=True)
             for t in chunk:
-                if wide:
-                    row.prop_enum(char, "tab", t)
-                else:
-                    row.prop_enum(char, "tab", t, text="")
-        if not wide:
-            layout.label(text=dict((t[0], t[1]) for t in catalogue.TABS)[char.tab])
+                row.prop_enum(char, "tab", t)
         if char.tab in ("BODY", "FACE", "ANATOMY"):
             row = layout.row(align=True)
             row.prop(char, "search", text="", icon='VIEWZOOM')

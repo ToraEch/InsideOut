@@ -106,9 +106,11 @@ class SliderParam(bpy.types.PropertyGroup):
                                 update=_on_param, precision=3)
     pct_uni: bpy.props.FloatProperty(name="Value", get=_get_pct_uni, set=_set_pct_uni, subtype='PERCENTAGE',
                                      min=0.0, max=100.0, precision=0, description="Slider value in percent")
-    pct_bi: bpy.props.FloatProperty(name="Value", get=_get_pct_bi, set=_set_pct_bi, subtype='PERCENTAGE',
-                                    min=-100.0, max=100.0, precision=0,
-                                    description="-100% to +100%; 0 is the base shape")
+    # subtype NONE on purpose: Blender draws PERCENTAGE as a bar filled from the left,
+    # which makes the neutral 0 look half full
+    pct_bi: bpy.props.FloatProperty(name="Value", get=_get_pct_bi, set=_set_pct_bi, subtype='NONE',
+                                    min=-100.0, max=100.0, soft_min=-100.0, soft_max=100.0, step=100, precision=0,
+                                    description="-100 to +100 percent; 0 is the base shape")
     locked: bpy.props.BoolProperty(name="Lock", description="Keep this value when randomising", default=False)
 
 

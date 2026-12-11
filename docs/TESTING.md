@@ -50,7 +50,7 @@ command reproduces it.
 - bake the Anny base (cached), lint with ruff
 - unit, golden and property tests on Ubuntu and Windows, Python 3.11 to 3.13, with core coverage at 95% or more
 - Blender tests on Ubuntu and Windows (8 monkey seeds of 120 actions), with add-on coverage at 72% or more
-- the real UI check under xvfb, with its screenshots uploaded
+- the real UI check under xvfb (software OpenGL): it fails on any crash, draw error or panel that never draws; the identical-screenshot check runs on a real desktop, because under xvfb Blender's screenshot reads a stale buffer
 - the package build and install self-test on Ubuntu and Windows
 
 `nightly.yml` runs at 09:17 UTC every day and on every push to main:
