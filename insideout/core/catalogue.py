@@ -11,18 +11,17 @@ A *slider* drives one or two Anny parameters:
 """
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 
 TABS = [
     # id, label, icon, phase when it gets real content
     ("BODY", "Body", "OUTLINER_OB_ARMATURE", 1),
     ("FACE", "Face", "USER", 1),
-    ("HEALTH", "Lifestyle", "HEART", 2),
-    ("ANATOMY", "Anatomy", "BONE_DATA", 4),
     ("SKIN", "Skin", "MATERIAL", 1),
     ("HAIR", "Hair", "CURVES", 1),
-    ("RIG", "Rig", "ARMATURE_DATA", 1),
+    ("RIG", "Rig", "POSE_HLT", 1),
+    ("HEALTH", "Lifestyle", "FUND", 2),
+    ("ANATOMY", "Anatomy", "BONE_DATA", 4),
 ]
 TAB_IDS = [t[0] for t in TABS]
 
@@ -58,7 +57,7 @@ class Group:
 # ---- phenotypes -------------------------------------------------------
 PHENOTYPE_SLIDERS = [
     # key, label, group, tip
-    ("gender", "Sex", "Shape", "0 male, 1 female; continuous in between"),
+    ("gender", "Sex", "Shape", "0% male, 100% female; continuous in between"),
     ("age", "Age", "Shape", "Baby to elderly; shown in years"),
     ("muscle", "Muscle", "Shape", "Overall muscle mass"),
     ("weight", "Body fat", "Shape", "Overall body fat"),
@@ -83,25 +82,28 @@ REGION_GROUP = {
     "cheek": ("FACE", "Cheeks", "USER"),
     "chin": ("FACE", "Chin and jaw", "USER"),
     "ear": ("FACE", "Ears", "USER"),
-    "neck": ("BODY", "Neck", "USER"),
-    "torso": ("BODY", "Torso", "MOD_ARMATURE"),
-    "breast": ("BODY", "Chest", "MOD_ARMATURE"),
-    "stomach": ("BODY", "Torso", "MOD_ARMATURE"),
-    "hip": ("BODY", "Hips and pelvis", "MOD_ARMATURE"),
-    "pelvis": ("BODY", "Hips and pelvis", "MOD_ARMATURE"),
-    "buttocks": ("BODY", "Hips and pelvis", "MOD_ARMATURE"),
+    "neck": ("BODY", "Neck", "MOD_SKIN"),
+    "torso": ("BODY", "Torso", "MESH_CYLINDER"),
+    "breast": ("BODY", "Chest", "MESH_UVSPHERE"),
+    "stomach": ("BODY", "Torso", "MESH_CYLINDER"),
+    "hip": ("BODY", "Hips and pelvis", "MESH_TORUS"),
+    "pelvis": ("BODY", "Hips and pelvis", "MESH_TORUS"),
+    "buttocks": ("BODY", "Hips and pelvis", "MESH_TORUS"),
     "bulge": ("ANATOMY", "Clothing proxy", "MOD_CLOTH"),
-    "upperarm": ("BODY", "Arms", "MOD_ARMATURE"),
-    "lowerarm": ("BODY", "Arms", "MOD_ARMATURE"),
+    "upperarm": ("BODY", "Arms", "BONE_DATA"),
+    "lowerarm": ("BODY", "Arms", "BONE_DATA"),
     "hand": ("BODY", "Hands", "VIEW_PAN"),
-    "upperleg": ("BODY", "Legs", "MOD_ARMATURE"),
-    "upperlegs": ("BODY", "Legs", "MOD_ARMATURE"),
-    "lowerleg": ("BODY", "Legs", "MOD_ARMATURE"),
-    "lowerlegs": ("BODY", "Legs", "MOD_ARMATURE"),
-    "leg": ("BODY", "Legs", "MOD_ARMATURE"),
-    "foot": ("BODY", "Feet", "MOD_ARMATURE"),
+    "upperleg": ("BODY", "Legs", "CON_KINEMATIC"),
+    "upperlegs": ("BODY", "Legs", "CON_KINEMATIC"),
+    "lowerleg": ("BODY", "Legs", "CON_KINEMATIC"),
+    "lowerlegs": ("BODY", "Legs", "CON_KINEMATIC"),
+    "leg": ("BODY", "Legs", "CON_KINEMATIC"),
+    "foot": ("BODY", "Feet", "SNAP_FACE"),
 }
 MEASURE_GROUP = ("BODY", "Measurements", "DRIVER_DISTANCE")
+GROUP_ICON_OVERRIDE = {"Measurements": "DRIVER_DISTANCE", "Eyes": "HIDE_OFF", "Nose": "TRIA_DOWN",
+                       "Mouth and lips": "MOD_SMOOTH", "Ears": "SOUND", "Head": "USER",
+                       "Forehead and brows": "LIGHT_AREA", "Cheeks": "SHADING_SOLID", "Chin and jaw": "MOD_LATTICE"}
 
 GROUP_ORDER = [
     "Shape", "Heritage mix", "Measurements", "Neck", "Torso", "Chest", "Hips and pelvis",
@@ -109,18 +111,69 @@ GROUP_ORDER = [
     "Head", "Forehead and brows", "Eyes", "Nose", "Mouth and lips", "Cheeks", "Chin and jaw", "Ears",
     "Clothing proxy",
 ]
-GROUP_ICON = {"Shape": "OUTLINER_OB_ARMATURE", "Heritage mix": "WORLD", "Chest": "MOD_ARMATURE"}
+GROUP_ICON = {"Shape": "OUTLINER_OB_ARMATURE", "Heritage mix": "WORLD", "Chest": "MESH_UVSPHERE"}
 
-WORDS = {
-    "upperarm": "upper arm", "lowerarm": "forearm", "upperleg": "thigh", "upperlegs": "thighs",
-    "lowerleg": "calf", "lowerlegs": "lower legs", "circ": "circumference", "dist": "distance",
-    "trans": "move", "vert": "vertical", "horiz": "horizontal", "napetowaist": "nape to waist",
-    "waisttohip": "waist to hip", "frontchest": "front chest", "underbust": "underbust",
-    "cupidsbow": "cupid's bow", "vshape": "V shape", "dorsi": "lats", "prognathism": "jaw jut",
-    "epicanthus": "epicanthic fold", "eyefold": "eyelid fold", "septumangle": "septum angle",
-    "nubian": "brow ridge", "ext": "corners", "lobe": "lobe", "point": "tip",
-    "bulge": "groin volume", "double": "double chin",
+REGION_NAME = {
+    "upperarm": "Upper arm", "lowerarm": "Forearm", "upperleg": "Thigh", "lowerleg": "Calf",
+    "upperlegs": "Thigh", "lowerlegs": "Lower leg", "leg": "Leg", "hand": "Hand", "foot": "Foot",
+    "buttocks": "Buttocks", "pelvis": "Pelvis", "stomach": "Belly", "hip": "Hip", "torso": "Torso",
+    "eyebrows": "Brow", "forehead": "Forehead", "breast": "Breast", "neck": "Neck", "head": "Head",
+    "nose": "Nose", "mouth": "Mouth", "cheek": "Cheek", "chin": "Chin", "ear": "Ear", "eye": "Eye",
 }
+# groups that mix regions: their sliders get the region as a prefix
+MIXED_GROUPS = {"Arms", "Legs", "Hips and pelvis", "Forehead and brows", "Torso"}
+PRIMARY_REGION = {"Hips and pelvis": "hip", "Torso": "torso", "Forehead and brows": None, "Arms": None, "Legs": None}
+
+# Full names for labels the rules below cannot name well (key: label without l-/r- prefix).
+# Inner/outer for the numbered eye shapes was measured from where each shape moves vertices.
+OVERRIDES = {
+    "eye-corner1-up": "Outer corner height", "eye-corner2-up": "Inner corner height",
+    "eye-height1-incr": "Upper lid height (inner)", "eye-height2-incr": "Upper lid height (middle)",
+    "eye-height3-incr": "Upper lid height (outer)", "eye-push1-out": "Outer corner depth",
+    "eye-push2-out": "Inner corner depth", "eye-scale-incr": "Eye size", "eye-bag-incr": "Eye bags",
+    "eye-bag-out": "Eye bag puffiness", "eye-bag-height-incr": "Eye bag height", "eye-eyefold-up": "Eyelid fold",
+    "eye-eyefold-angle-up": "Eyelid fold angle", "eye-epicanthus-out": "Epicanthic fold",
+    "nose-width1-incr": "Bridge width (top)", "nose-width2-incr": "Bridge width (middle)",
+    "nose-width3-incr": "Lower nose width", "nose-point-width-incr": "Tip width", "nose-point-up": "Tip height",
+    "nose-base-up": "Base height", "nose-greek-incr": "Straight (Greek) bridge", "nose-hump-incr": "Hump",
+    "nose-curve-convex": "Profile concave to convex", "nose-compression-uncompress": "Compression",
+    "nose-volume-incr": "Volume", "nose-flaring-incr": "Nostril flare", "nose-septumangle-incr": "Septum angle",
+    "nose-nostrils-angle-up": "Nostril angle", "nose-nostrils-width-incr": "Nostril width",
+    "mouth-angles-up": "Mouth corners", "mouth-upperlip-ext-up": "Upper lip corners",
+    "mouth-lowerlip-ext-up": "Lower lip corners", "mouth-upperlip-middle-up": "Upper lip centre",
+    "mouth-lowerlip-middle-up": "Lower lip centre", "mouth-cupidsbow-incr": "Cupid's bow",
+    "mouth-cupidsbow-width-incr": "Cupid's bow width", "mouth-laugh-lines-out": "Laugh lines",
+    "mouth-dimples-out": "Dimples", "mouth-philtrum-volume-incr": "Philtrum volume",
+    "head-age-incr": "Aged look", "head-fat-incr": "Fullness", "head-angle-out": "Tilt",
+    "head-back-scale-depth-incr": "Back of head depth",
+    "forehead-temple-incr": "Temples", "forehead-nubian-incr": "Brow ridge", "forehead-trans-forward": "Forehead depth",
+    "forehead-scale-vert-incr": "Forehead height", "eyebrows-angle-up": "Brow angle",
+    "eyebrows-trans-up": "Brow height", "eyebrows-trans-forward": "Brow depth",
+    "cheek-inner-incr": "Inner cheek fullness", "cheek-bones-incr": "Cheekbones", "cheek-volume-incr": "Fullness",
+    "cheek-trans-up": "Cheek height",
+    "chin-bones-incr": "Jawline", "chin-prominent-incr": "Prominence", "chin-jaw-drop-incr": "Jaw drop",
+    "chin-prognathism-incr": "Jaw jut", "chin-cleft-incr": "Cleft",
+    "ear-shape-round": "Round shape", "ear-shape-triangle": "Pointed shape", "ear-flap-incr": "Flap",
+    "ear-wing-incr": "Stick-out", "ear-rot-forward": "Rotation", "ear-lobe-incr": "Lobe",
+    "breast-point-incr": "Breast pointiness", "breast-dist-incr": "Breast spacing",
+    "breast-volume-vert-up": "Breast volume position", "breast-trans-up": "Breast height",
+    "stomach-pregnant-incr": "Pregnancy", "stomach-navel-out": "Navel depth", "stomach-navel-up": "Navel height",
+    "stomach-tone-incr": "Belly tone", "torso-vshape-incr": "V shape", "torso-muscle-pectoral-incr": "Pectorals",
+    "torso-muscle-dorsi-incr": "Lats", "hip-waist-up": "Waist height", "buttocks-volume-incr": "Buttocks volume",
+    "pelvis-tone-incr": "Pelvis tone", "neck-double-incr": "Double chin",
+    "upperarm-shoulder-muscle-incr": "Shoulder muscle", "leg-valgus-incr": "Knock-kneed to bow-legged",
+    "upperlegs-height-incr": "Thigh length", "lowerlegs-height-incr": "Lower leg length",
+    "hand-fingers-length-incr": "Finger length", "hand-fingers-diameter-incr": "Finger thickness",
+    "hand-fingers-distance-incr": "Finger spacing", "bulge-incr": "Groin volume",
+}
+SCALE = {("scale", "vert"): "Height", ("scale", "horiz"): "Width", ("scale", "depth"): "Depth",
+         ("scale",): "Size", ("back", "scale", "depth"): "Back depth"}
+MEASURE_WORDS = {"circ": "circumference", "dist": "distance", "upperarm": "upper arm", "lowerarm": "forearm",
+                 "upperleg": "thigh", "lowerleg": "calf", "napetowaist": "nape to waist",
+                 "waisttohip": "waist to hip", "frontchest": "front chest", "height": "length"}
+BODY_WORDS = {"lowerlip": "lower lip", "upperlip": "upper lip", "fat": "fat", "muscle": "muscle"}
+MOVE = {"up": "Move down to up", "forward": "Move back to forward", "out": "Move in to out"}
+CENTRED_OUT = "Shift sideways"
 # trailing direction word -> (negative end, positive end)
 DIRECTIONS = {
     "incr": ("less", "more"), "decr": ("more", "less"), "up": ("down", "up"), "down": ("up", "down"),
@@ -131,29 +184,48 @@ DIRECTIONS = {
 }
 
 
-def _words(parts):
-    return " ".join(WORDS.get(p, p) for p in parts)
+def _cap(t):
+    return t[:1].upper() + t[1:]
 
 
-def humanise(label: str) -> tuple[str, str, str, tuple[str, str]]:
-    """``l-ear-lobe-incr`` -> (side, region, "Lobe", ("less", "more"))."""
+def humanise(label: str, group: str = "") -> tuple[str, str, str, tuple[str, str]]:
+    """``l-ear-lobe-incr`` -> (side, region, "Lobe", ("less", "more")).
+
+    ``group`` adds the region as a prefix in groups that mix regions
+    (``Fat`` becomes ``Upper arm fat`` in Arms)."""
     side = ""
     parts = label.split("-")
     if parts[0] in ("l", "r"):
         side = parts[0].upper()
         parts = parts[1:]
+    bare = "-".join(parts)
     region = parts[0]
-    direction = DIRECTIONS.get(parts[-1], ("less", "more"))
-    body = parts[1:-1] if parts[-1] in DIRECTIONS else parts[1:]
+    last = parts[-1]
+    direction = DIRECTIONS.get(last, ("less", "more"))
+    body = parts[1:-1] if last in DIRECTIONS else parts[1:]
+    if bare in OVERRIDES:
+        return side, region, OVERRIDES[bare], direction
     if region == "measure":
-        text = _words(body)
+        words = [MEASURE_WORDS.get(p, p) for p in body]
+        return side, region, _cap(" ".join(words)), direction
+    prefix = ""
+    if group in MIXED_GROUPS and region != PRIMARY_REGION.get(group):
+        prefix = REGION_NAME.get(region, region) + " "
+    key = tuple(body)
+    if key in SCALE:
+        text = SCALE[key]
+    elif body == ["trans"]:
+        if last == "out" and not side:
+            text = CENTRED_OUT
+        else:
+            text = MOVE.get(last, "Move")
     elif not body:
-        text = WORDS.get(region, region)
+        text = REGION_NAME.get(region, region)
     else:
-        text = _words(body)
-    text = re.sub(r"\s+", " ", text).strip()
-    text = text[:1].upper() + text[1:]
-    return side, region, text, direction
+        text = " ".join(BODY_WORDS.get(b, b) for b in body)
+    if prefix:
+        text = prefix + text[:1].lower() + text[1:]
+    return side, region, _cap(text.strip()), direction
 
 
 def build_catalogue(phenotype_labels, local_change_labels, symmetric: bool = True) -> list[Slider]:
@@ -172,12 +244,12 @@ def build_catalogue(phenotype_labels, local_change_labels, symmetric: bool = Tru
     for lab in labels:
         if lab in seen:
             continue
-        side, region, text, direction = humanise(lab)
+        region = (lab[2:] if lab[:2] in ("l-", "r-") else lab).split("-")[0]
         if region == "measure":
             tab, group, _ = MEASURE_GROUP
-            # measure-*-circ etc. also belong with their region for findability via search
         else:
             tab, group, _ = REGION_GROUP.get(region, ("BODY", "Other", "QUESTION"))
+        side, region, text, direction = humanise(lab, group)
         tip = f"-1 {direction[0]}, +1 {direction[1]}"
         if side:
             other = ("r" if side == "L" else "l") + lab[1:]
@@ -215,7 +287,8 @@ def groups(sliders, tab: str, search: str = "") -> list[Group]:
             continue
         g = res.get(s.group)
         if g is None:
-            icon = GROUP_ICON.get(s.group) or next((v[2] for v in REGION_GROUP.values() if v[1] == s.group), "DOT")
+            icon = (GROUP_ICON.get(s.group) or GROUP_ICON_OVERRIDE.get(s.group)
+                    or next((v[2] for v in REGION_GROUP.values() if v[1] == s.group), "DOT"))
             g = res[s.group] = Group(tab=s.tab, name=s.group, icon=icon)
         g.sliders.append(s)
     return list(res.values())

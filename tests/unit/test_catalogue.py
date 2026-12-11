@@ -16,7 +16,12 @@ LOCAL = ["l-upperarm-fat-incr", "r-upperarm-fat-incr", "nose-trans-up", "measure
 def test_humanise():
     assert catalogue.humanise("l-ear-lobe-incr") == ("L", "ear", "Lobe", ("less", "more"))
     side, region, text, d = catalogue.humanise("nose-trans-up")
-    assert (side, region, text, d) == ("", "nose", "Move", ("down", "up"))
+    assert (side, region, text, d) == ("", "nose", "Move down to up", ("down", "up"))
+    assert catalogue.humanise("nose-trans-out")[2] == "Shift sideways"
+    assert catalogue.humanise("l-ear-trans-out")[2] == "Move in to out"
+    assert catalogue.humanise("l-upperarm-fat-incr", "Arms")[2] == "Upper arm fat"
+    assert catalogue.humanise("neck-scale-vert-incr")[2] == "Height"
+    assert catalogue.humanise("l-eye-corner1-up")[2] == "Outer corner height"
     assert catalogue.humanise("measure-waist-circ-incr")[2] == "Waist circumference"
     assert catalogue.humanise("bulge-incr")[2] == "Groin volume"
 
@@ -80,3 +85,12 @@ def test_full_catalogue_has_no_unrouted_sliders():
     assert sorted(params) == sorted(b.phenotype_labels + b.local_change_labels)
     labels = [x.label for x in s]
     assert all(l and l[0].isupper() for l in labels)
+    # no two sliders in one group share a name (the first screenshots had three "Move" sliders)
+    for g in {x.group for x in s}:
+        names = [x.label for x in s if x.group == g]
+        assert len(names) == len(set(names)), (g, sorted(names))
+    for sym in (False,):
+        split = catalogue.build_catalogue(b.phenotype_labels, b.local_change_labels, symmetric=sym)
+        for g in {x.group for x in split}:
+            names = [x.label for x in split if x.group == g]
+            assert len(names) == len(set(names)), g

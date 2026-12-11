@@ -155,6 +155,31 @@ def apply_pose(rig, pose_id):
         r = Matrix.Rotation(math.radians(deg), 3, axis)
         pb.rotation_quaternion = (m.inverted() @ r @ m).to_quaternion()
     rig.insideout.pose_test = pose_id
+    ground(rig)
+
+
+def ground(rig):
+    """Move the root so the lowest point of the posed body touches the floor (a squat must not float)."""
+    body = rig.insideout.body
+    root = rig.pose.bones.get("root")
+    if body is None or root is None:
+        return 0.0
+    root.location = (0, 0, 0)
+    dg = bpy.context.evaluated_depsgraph_get()
+    dg.update()
+    ev = body.evaluated_get(dg)
+    n = len(ev.data.vertices)
+    import numpy as np
+    co = np.empty(n * 3, np.float32)
+    ev.data.vertices.foreach_get("co", co)
+    # body vertices are in rig space (parented, identity) -> lowest point relative to the rig origin
+    dz = -float(co.reshape(-1, 3)[:, 2].min())
+    if abs(dz) < 1e-4:
+        return 0.0
+    m = root.bone.matrix_local.to_3x3()
+    from mathutils import Vector
+    root.location = m.inverted() @ Vector((0.0, 0.0, dz))
+    return dz
 
 
 class IO_OT_pose_test(bpy.types.Operator):

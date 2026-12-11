@@ -9,17 +9,30 @@ from ..wrap import film
 CATEGORY = "InsideOut"
 
 
+def slider_text(char, s):
+    """Slider caption; phenotypes carry their real-world meaning."""
+    if s.key == "gender":
+        return "Sex (male to female)"
+    if s.key == "height":
+        return f"Height ({char.height_cm:.0f} cm)"
+    if s.key == "weight":
+        return f"Body fat (BMI {char.bmi:.1f})"
+    if s.key == "muscle":
+        return f"Muscle ({char.mass_kg:.0f} kg)"
+    return s.label
+
+
 def _draw_slider(layout, char, s, rig):
     p = char.params.get(s.params[0])
     if p is None:
         return
     row = layout.row(align=True)
     if s.key == "age":
-        row.prop(char, "age_years", text="Age", slider=True)
+        row.prop(char, "age_years", text="Age (years)", slider=True)
     elif p.kind == 'PHENOTYPE':
-        row.prop(p, "uni", text=s.label, slider=True)
+        row.prop(p, "pct_uni", text=slider_text(char, s), slider=True)
     else:
-        row.prop(p, "bi", text=s.label, slider=True)
+        row.prop(p, "pct_bi", text=slider_text(char, s), slider=True)
     row.prop(p, "locked", text="", icon='LOCKED' if p.locked else 'UNLOCKED', emboss=False)
 
 
@@ -95,20 +108,17 @@ class IO_PT_character(bpy.types.Panel):
         r.scale_y = 0.9
         r.label(text=f"BMI {char.bmi:.1f}", icon='DRIVER_DISTANCE')
         r.label(text=f"{char.age_years:.0f} years", icon='TIME')
-        # tab bar
-        row = layout.row(align=True)
-        row.scale_y = 1.5
-        row.prop(char, "tab", expand=True, icon_only=True)
-        tab_label = next(t[1] for t in catalogue.TABS if t[0] == char.tab)
-        row = layout.row(align=True)
-        row.label(text=tab_label)
+        # tab bar: icon + name, two rows so every tab is readable in a narrow sidebar
+        grid = layout.grid_flow(row_major=True, columns=4, even_columns=True, even_rows=True, align=True)
+        grid.scale_y = 1.25
+        grid.prop(char, "tab", expand=True)
         if char.tab in ("BODY", "FACE", "ANATOMY"):
-            sub = row.row(align=True)
-            sub.alignment = 'RIGHT'
-            sub.prop(char, "symmetric", text="", icon='MOD_MIRROR')
-            sub.operator("insideout.randomise", text="", icon='FILE_REFRESH').group = ""
-            sub.operator("insideout.reset", text="", icon='LOOP_BACK').group = ""
-            layout.prop(char, "search", text="", icon='VIEWZOOM')
+            row = layout.row(align=True)
+            row.prop(char, "search", text="", icon='VIEWZOOM')
+            row.separator()
+            row.prop(char, "symmetric", text="", icon='MOD_MIRROR')
+            row.operator("insideout.randomise", text="", icon='FILE_REFRESH').group = ""
+            row.operator("insideout.reset", text="", icon='LOOP_BACK').group = ""
 
 
     def _draw_empty(self, context, layout):
@@ -184,7 +194,7 @@ class IO_PT_rig(_TabPanel, bpy.types.Panel):
         header, body = layout.panel("io_rig_pose", default_closed=False)
         header.label(text="Pose test", icon='POSE_HLT')
         if body:
-            grid = body.grid_flow(columns=2, even_columns=True, align=True)
+            grid = body.grid_flow(row_major=True, columns=2, even_columns=True, align=True)
             for pid, label, icon, _ in poses.POSES:
                 op = grid.operator("insideout.pose_test", text=label, icon=icon,
                                    depress=rig.insideout.pose_test == pid)
