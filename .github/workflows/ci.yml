@@ -1,0 +1,114 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ANNY_VERSION: "0.6.2"
+  BPY_VERSION: "5.3.1"
+
+jobs:
+  bake:
+    name: Bake Anny base
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: insideout/data/anny_base.npz
+          key: anny-base-${{ env.ANNY_VERSION }}-${{ hashFiles('tools/bake_anny_base.py') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - if: steps.cache.outputs.cache-hit != 'true'
+        name: Install Anny (CPU torch)
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install "anny==${ANNY_VERSION}"
+      - if: steps.cache.outputs.cache-hit != 'true'
+        name: Bake
+        env:
+          ANNY_CACHE_DIR: ${{ runner.temp }}/anny-cache
+        run: python tools/bake_anny_base.py --out insideout/data/anny_base.npz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anny-base
+          path: insideout/data/anny_base.npz
+          retention-days: 7
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install ruff
+      - run: ruff check insideout tools tests
+
+  unit:
+    name: Unit tests (numpy core)
+    needs: bake
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: anny-base
+          path: insideout/data
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install numpy pytest
+      - run: python -m pytest -q tests/unit
+
+  blender:
+    name: Blender 5.3 tests (headless bpy)
+    needs: bake
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: anny-base
+          path: insideout/data
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install bpy
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libxkbcommon0 libsm6
+          pip install "bpy==${BPY_VERSION}" pytest
+      - run: python -m pytest -q tests/blender
+
+  package:
+    name: Build extension zip
+    needs: [unit, blender, lint]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: anny-base
+          path: insideout/data
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python tools/build_extension.py --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: insideout-extension
+          path: dist/*.zip
+          retention-days: 30

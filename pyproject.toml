@@ -1,0 +1,22 @@
+[project]
+name = "insideout"
+version = "0.1.0"
+description = "InsideOut: film character creator add-on for Blender"
+license = "GPL-3.0-or-later"
+requires-python = ">=3.11"
+
+[tool.ruff]
+line-length = 130
+target-version = "py311"
+extend-exclude = ["insideout/film_tools"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B"]
+ignore = ["E731", "B008", "B905", "E741", "B007"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E402"]
+"tools/io_headless.py" = ["E402"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/unit", "tests/blender"]

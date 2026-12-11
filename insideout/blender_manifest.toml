@@ -1,0 +1,30 @@
+schema_version = "1.0.0"
+
+id = "insideout"
+version = "0.1.0"
+name = "InsideOut"
+tagline = "Film character creator: body, face, lookdev and hair in one workspace"
+maintainer = "ToraEch"
+type = "add-on"
+website = "https://github.com/ToraEch/InsideOut"
+tags = ["Character", "Rigging", "Modeling", "Material"]
+
+blender_version_min = "4.2.0"
+
+license = ["SPDX:GPL-3.0-or-later"]
+copyright = [
+  "2026 ToraEch",
+  "2025 NAVER Corp. (Anny body model, Apache-2.0, baked data)",
+  "MakeHuman community (MPFB2 assets, CC0-1.0)",
+]
+
+[permissions]
+files = "Reads and writes character files, textures and the baked body data"
+network = "Talks to a local ComfyUI server (127.0.0.1) for AI texture painting"
+
+[build]
+paths_exclude_pattern = [
+  "__pycache__/",
+  "*.pyc",
+  "/tests/",
+]
