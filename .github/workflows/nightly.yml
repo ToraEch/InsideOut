@@ -114,7 +114,7 @@ jobs:
         run: |
           for i in 1 2 3; do
             xvfb-run -a -s "-screen 0 1920x1080x24" \
-              "${{ steps.blender.outputs.exe }}" --factory-startup --gpu-backend opengl --python tools/ui_screenshots.py -- shots --check 2>&1 | tee gui.log || { cat /tmp/blender.crash.txt 2>/dev/null; exit 1; }
+              "${{ steps.blender.outputs.exe }}" --factory-startup --gpu-backend opengl --python tools/ui_screenshots.py -- shots --check > gui.log 2>&1 || true; grep -v ALSA gui.log | tail -80; cat /tmp/*.crash.txt 2>/dev/null || true
             grep -q "INSIDEOUT CHECK PASSED" gui.log
           done
         env:

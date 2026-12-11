@@ -10,9 +10,7 @@ from insideout.ui import panels, workspace
 def test_panels_registered():
     for cls in panels.CLASSES:
         assert hasattr(bpy.types, cls.__name__)
-    assert all(c.bl_category == "InsideOut" for c in panels.SIDEBAR)
-    for c in panels.PROPERTIES:  # wide twins in the Properties editor's Tool tab
-        assert (c.bl_space_type, c.bl_region_type, c.bl_context) == ('PROPERTIES', 'WINDOW', ".objectmode")
+    assert all(c.bl_category == "InsideOut" for c in panels.CLASSES)
 
 
 def test_operators_registered():

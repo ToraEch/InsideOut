@@ -271,7 +271,7 @@ def characters(context=None):
 
 def active_character(context=None):
     context = context or bpy.context
-    o = context.active_object
+    o = getattr(context, "active_object", None)  # timers get a context without one
     if o is None:
         return None
     if o.type == 'ARMATURE' and o.insideout.is_character:

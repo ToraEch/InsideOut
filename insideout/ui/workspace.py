@@ -10,10 +10,8 @@ WORKSPACE = "Character"
 LAYOUT = {
     "library": {"split_from": "VIEW_3D", "direction": 'VERTICAL', "factor": 0.14, "ui_type": 'ASSETS',
                 "asset_library": 'LOCAL'},
-    # the sliders live in the Properties editor's Tool tab, a column wider than the sidebar can be
-    "viewport": {"sidebar": False, "toolbar": False, "category": "InsideOut", "shading": 'MATERIAL'},
-    "sliders": {"area": 'PROPERTIES', "context": 'TOOL', "absorbs": 'OUTLINER'},
-    "closeup": {"split_from": 'PROPERTIES', "direction": 'HORIZONTAL', "factor": 0.62, "ui_type": 'VIEW_3D'},
+    "viewport": {"sidebar": True, "toolbar": False, "category": "InsideOut", "shading": 'MATERIAL'},
+    "closeup": {"replaces": 'PROPERTIES', "ui_type": 'VIEW_3D'},
     "bottom": {"ui_type": 'TIMELINE'},
 }
 
@@ -46,8 +44,10 @@ def configure(window, screen):
                 pass
     space = view.spaces.active
     vp = LAYOUT["viewport"]
-    space.show_region_ui = vp["sidebar"]
-    space.show_region_toolbar = vp["toolbar"]
+    # region toggles need a window in the context: from a timer without one Blender 5.3 crashes
+    with bpy.context.temp_override(window=window, screen=screen, area=view):
+        space.show_region_ui = vp["sidebar"]
+        space.show_region_toolbar = vp["toolbar"]
     try:
         space.shading.type = vp["shading"]
     except TypeError:
@@ -67,52 +67,22 @@ def configure(window, screen):
 
 
 def _right_column(window, screen):
-    """Outliner goes, Properties (Tool tab, our wide slider column) fills the right column,
-    and a face close-up view is split off its top."""
-    sl = LAYOUT["sliders"]
-    props = _biggest(screen, sl["area"])
-    if props is None:
-        return
-    for a in list(screen.areas):
-        if a.type == sl["absorbs"] and abs(a.x - props.x) < 4:
-            try:
-                with bpy.context.temp_override(window=window, screen=screen, area=a):
-                    bpy.ops.screen.area_close()
-            except RuntimeError:
-                a.ui_type = 'PROPERTIES'
-    props = _biggest(screen, sl["area"])
-    try:
-        props.spaces.active.context = sl["context"]
-    except TypeError:
-        pass
-    if any(a.type == 'VIEW_3D' and abs(a.x - props.x) < 4 for a in screen.areas):
-        return
+    """The Properties editor becomes a face close-up view (the Outliner stays above it)."""
     cu = LAYOUT["closeup"]
-    before = set(screen.areas[:])
-    with bpy.context.temp_override(window=window, screen=screen, area=props,
-                                   region=next(r for r in props.regions if r.type == 'WINDOW')):
-        bpy.ops.screen.area_split(direction=cu["direction"], factor=cu["factor"])
-    new = [a for a in screen.areas if a not in before]
-    if not new:
-        return
-    top = max((props, new[0]), key=lambda a: a.y)
-    top.ui_type = cu["ui_type"]
-    bottom = new[0] if top is props else props
-    bottom.ui_type = 'PROPERTIES'
-    try:
-        bottom.spaces.active.context = sl["context"]
-    except TypeError:
-        pass
-    sp = top.spaces.active
-    sp.show_region_ui = False
-    sp.show_region_toolbar = False
-    sp.show_region_header = False
-    sp.overlay.show_floor = False
-    sp.overlay.show_axis_x = sp.overlay.show_axis_y = False
-    sp.overlay.show_bones = False  # no bone tips poking through the face
-    sp.overlay.show_extras = False
-    sp.shading.type = 'SOLID'
-    sp.shading.color_type = 'MATERIAL'
+    for a in screen.areas:
+        if a.type != cu["replaces"]:
+            continue
+        a.ui_type = cu["ui_type"]
+        sp = a.spaces.active
+        with bpy.context.temp_override(window=window, screen=screen, area=a):
+            sp.show_region_ui = False
+            sp.show_region_toolbar = False
+        sp.overlay.show_floor = False
+        sp.overlay.show_axis_x = sp.overlay.show_axis_y = False
+        sp.overlay.show_bones = False  # no bone tips poking through the face
+        sp.overlay.show_extras = False
+        sp.shading.type = 'SOLID'
+        sp.shading.color_type = 'MATERIAL'
 
 
 def _set_library(screen, tries=20):
@@ -174,7 +144,7 @@ def frame(screen, rig, mode="BODY", closeups_only=False):
         if mode == "FACE":
             aim(a, body_pt, height * 2.2)
         else:
-            aim(a, head_pt, 0.62)
+            aim(a, head_pt, 0.8)
 
 
 class IO_OT_workspace_open(bpy.types.Operator):

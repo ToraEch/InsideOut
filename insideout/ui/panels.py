@@ -7,6 +7,7 @@ from ..core import catalogue, poses, roadmap
 from ..wrap import film
 
 CATEGORY = "InsideOut"
+DRAWN = set()  # panels that have drawn at least once; the real-UI CI check reads it
 
 
 def slider_text(char, s):
@@ -98,6 +99,7 @@ class IO_PT_character(bpy.types.Panel):
     bl_options = {'HIDE_HEADER'}
 
     def draw(self, context):
+        DRAWN.add(type(self).__name__)
         layout = self.layout
         rig = builder.active_character(context)
         if rig is None:
@@ -195,6 +197,7 @@ class IO_PT_sliders(_TabPanel, bpy.types.Panel):
         return rig.insideout.tab in cls.TABS or bool(rig.insideout.search)
 
     def draw(self, context):
+        DRAWN.add(type(self).__name__)
         rig = builder.active_character(context)
         tab = rig.insideout.tab
         if tab in roadmap.PLANNED and not rig.insideout.search:
@@ -378,26 +381,7 @@ def _timeline_strip(self, context):
         op.pose = pid
 
 
-SIDEBAR = (IO_PT_character, IO_PT_sliders, IO_PT_rig, IO_PT_skin, IO_PT_hair)
-
-# Twins in the Properties editor's Tool tab: the Character workspace shows the sliders there,
-# in a column as wide as we like (Blender gives add-ons no way to set the sidebar's width).
-DRAWN = set()  # space types the panels have drawn in; the real-UI CI check reads it
-
-
-def _twin(cls):
-    base = cls.draw
-
-    def draw(self, context):
-        DRAWN.add(context.space_data.type if context.space_data else "?")
-        base(self, context)
-    return type(cls.__name__.replace("IO_PT_", "IO_PT_props_"), (cls,), {
-        "bl_space_type": 'PROPERTIES', "bl_region_type": 'WINDOW', "bl_context": ".objectmode",
-        "bl_category": "", "draw": draw})
-
-
-PROPERTIES = tuple(_twin(c) for c in SIDEBAR)
-CLASSES = SIDEBAR + PROPERTIES
+CLASSES = (IO_PT_character, IO_PT_sliders, IO_PT_rig, IO_PT_skin, IO_PT_hair)
 
 
 def register():
