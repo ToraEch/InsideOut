@@ -1,0 +1,49 @@
+name: Blender
+description: Download (and cache) the official Blender release for this runner's OS
+inputs:
+  version:
+    description: Blender version
+    default: "5.3.1"
+outputs:
+  exe:
+    description: Path to the Blender executable
+    value: ${{ steps.path.outputs.exe }}
+runs:
+  using: composite
+  steps:
+    - id: names
+      shell: bash
+      run: |
+        v="${{ inputs.version }}"; series="${v%.*}"
+        if [ "$RUNNER_OS" = "Windows" ]; then
+          echo "file=blender-$v-windows-x64.zip" >> "$GITHUB_OUTPUT"
+          echo "dir=blender-$v-windows-x64" >> "$GITHUB_OUTPUT"
+          echo "exe=blender.exe" >> "$GITHUB_OUTPUT"
+        else
+          echo "file=blender-$v-linux-x64.tar.xz" >> "$GITHUB_OUTPUT"
+          echo "dir=blender-$v-linux-x64" >> "$GITHUB_OUTPUT"
+          echo "exe=blender" >> "$GITHUB_OUTPUT"
+        fi
+        echo "url=https://download.blender.org/release/Blender$series" >> "$GITHUB_OUTPUT"
+    - id: cache
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/blender
+        key: blender-${{ runner.os }}-${{ inputs.version }}
+    - if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        mkdir -p "$RUNNER_TEMP/blender"; cd "$RUNNER_TEMP/blender"
+        curl -fsSL --retry 4 -o "${{ steps.names.outputs.file }}" "${{ steps.names.outputs.url }}/${{ steps.names.outputs.file }}"
+        curl -fsSL --retry 4 -o sums.txt "${{ steps.names.outputs.url }}/blender-${{ inputs.version }}.sha256"
+        grep " ${{ steps.names.outputs.file }}\$" sums.txt | sha256sum -c -
+        if [ "$RUNNER_OS" = "Windows" ]; then 7z x -bd -y "${{ steps.names.outputs.file }}" > /dev/null; else tar xf "${{ steps.names.outputs.file }}"; fi
+        rm -f "${{ steps.names.outputs.file }}"
+    - if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y -qq xvfb libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libxkbcommon0 libsm6 mesa-utils libgl1-mesa-dri
+    - id: path
+      shell: bash
+      run: echo "exe=$RUNNER_TEMP/blender/${{ steps.names.outputs.dir }}/${{ steps.names.outputs.exe }}" >> "$GITHUB_OUTPUT"

@@ -20,6 +20,7 @@ def _values(char):
 
 def _set_values(rig, values):
     char = rig.insideout
+    values = _mirror_values(char, values)
     char.mute_updates = True
     try:
         for k, v in values.items():
@@ -33,6 +34,36 @@ def _set_values(rig, values):
     finally:
         char.mute_updates = False
     builder.apply_shape(rig, refit_rig=True)
+
+
+def _partner(name):
+    if name.startswith("l-"):
+        return "r-" + name[2:]
+    if name.startswith("r-"):
+        return "l-" + name[2:]
+    return None
+
+
+def _mirror_values(char, values):
+    """With symmetry on, a left/right pair moves together: both sides get the value,
+    and a lock on either side keeps both still."""
+    if not char.symmetric:
+        return values
+    out = {}
+    for k, v in values.items():
+        other = _partner(k)
+        if other is None:
+            out[k] = v
+            continue
+        a, b = char.params.get(k), char.params.get(other)
+        if (a is not None and a.locked) or (b is not None and b.locked):
+            continue
+        if k.startswith("r-") and other in values:
+            continue  # the left side's value wins
+        out[k] = v
+        if b is not None:
+            out[other] = v
+    return out
 
 
 def _group_keys(char, tab, group):
@@ -155,6 +186,31 @@ def apply_pose(rig, pose_id):
         r = Matrix.Rotation(math.radians(deg), 3, axis)
         pb.rotation_quaternion = (m.inverted() @ r @ m).to_quaternion()
     rig.insideout.pose_test = pose_id
+    ground(rig)
+
+
+def ground(rig):
+    """Move the root so the lowest point of the posed body touches the floor (a squat must not float)."""
+    body = rig.insideout.body
+    root = rig.pose.bones.get("root")
+    if body is None or root is None:
+        return 0.0
+    root.location = (0, 0, 0)
+    dg = bpy.context.evaluated_depsgraph_get()
+    dg.update()
+    ev = body.evaluated_get(dg)
+    n = len(ev.data.vertices)
+    import numpy as np
+    co = np.empty(n * 3, np.float32)
+    ev.data.vertices.foreach_get("co", co)
+    # body vertices are in rig space (parented, identity) -> lowest point relative to the rig origin
+    dz = -float(co.reshape(-1, 3)[:, 2].min())
+    if abs(dz) < 1e-4:
+        return 0.0
+    m = root.bone.matrix_local.to_3x3()
+    from mathutils import Vector
+    root.location = m.inverted() @ Vector((0.0, 0.0, dz))
+    return dz
 
 
 class IO_OT_pose_test(bpy.types.Operator):
@@ -172,6 +228,13 @@ class IO_OT_pose_test(bpy.types.Operator):
         if rig.insideout.rig_dirty and context.mode == 'OBJECT':
             builder.refit_rig(rig)
         apply_pose(rig, self.pose)
+        screen = getattr(context, "screen", None)
+        if screen is not None and not bpy.app.background:
+            from . import workspace  # keep the close-up on the posed head
+            _, closeups = workspace.view_areas(screen)
+            if closeups:
+                context.view_layer.update()
+                workspace.frame(screen, rig, "FACE" if rig.insideout.tab == "FACE" else "BODY", closeups_only=True)
         return {'FINISHED'}
 
 

@@ -156,3 +156,17 @@ def test_save_and_reload(tmp_path):
     assert rig.insideout.is_character
     assert rig.insideout.params["height"].uni == pytest.approx(0.8)
     assert rig.insideout.body.name == "Saved_Body"
+
+
+def test_squat_is_grounded():
+    """The first screenshots showed the squat floating: posed feet must touch the floor."""
+    rig = _new()
+    body = rig.insideout.body
+    for pid in ("SQUAT", "ARMS_UP", "REST"):
+        bpy.ops.insideout.pose_test(pose=pid)
+        dg = bpy.context.evaluated_depsgraph_get()
+        dg.update()
+        e = body.evaluated_get(dg)
+        a = np.empty(len(e.data.vertices) * 3, np.float32)
+        e.data.vertices.foreach_get("co", a)
+        assert a.reshape(-1, 3)[:, 2].min() == pytest.approx(0.0, abs=2e-3), pid

@@ -81,6 +81,22 @@ def _on_param(self, context):
     _schedule(rig)
 
 
+def _get_pct_uni(self):
+    return self.uni * 100.0
+
+
+def _set_pct_uni(self, value):
+    self.uni = min(1.0, max(0.0, value / 100.0))
+
+
+def _get_pct_bi(self):
+    return self.bi * 100.0
+
+
+def _set_pct_bi(self, value):
+    self.bi = min(1.0, max(-1.0, value / 100.0))
+
+
 class SliderParam(bpy.types.PropertyGroup):
     """One Anny parameter. ``name`` is the Anny label."""
     kind: bpy.props.EnumProperty(items=[('PHENOTYPE', "Phenotype", ""), ('LOCAL', "Local", "")])
@@ -88,6 +104,13 @@ class SliderParam(bpy.types.PropertyGroup):
                                  subtype='FACTOR', precision=3)
     bi: bpy.props.FloatProperty(name="Value", soft_min=-1.0, soft_max=1.0, min=-1.0, max=1.0, default=0.0,
                                 update=_on_param, precision=3)
+    pct_uni: bpy.props.FloatProperty(name="Value", get=_get_pct_uni, set=_set_pct_uni, subtype='PERCENTAGE',
+                                     min=0.0, max=100.0, precision=0, description="Slider value in percent")
+    # subtype NONE on purpose: Blender draws PERCENTAGE as a bar filled from the left,
+    # which makes the neutral 0 look half full
+    pct_bi: bpy.props.FloatProperty(name="Value", get=_get_pct_bi, set=_set_pct_bi, subtype='NONE',
+                                    min=-100.0, max=100.0, soft_min=-100.0, soft_max=100.0, step=100, precision=0,
+                                    description="-100 to +100 percent; 0 is the base shape")
     locked: bpy.props.BoolProperty(name="Lock", description="Keep this value when randomising", default=False)
 
 
@@ -100,6 +123,19 @@ def _set_age_years(self, value):
     it = self.params.get("age")
     if it:
         it.uni = measure.age_value(value)
+
+
+def _on_tab(self, context):
+    """Frame the head on the Face tab and the whole body elsewhere."""
+    from . import prefs
+    p = prefs.get()
+    if bpy.app.background or (p is not None and not p.auto_frame):
+        return
+    screen = getattr(context, "screen", None)
+    if screen is None:
+        return
+    from .ui import workspace
+    workspace.frame(screen, self.id_data, "FACE" if self.tab == "FACE" else "BODY")
 
 
 def _tab_items(self, context):
@@ -126,7 +162,7 @@ class InsideOutCharacter(bpy.types.PropertyGroup):
     is_character: bpy.props.BoolProperty(default=False)
     params: bpy.props.CollectionProperty(type=SliderParam)
     body: bpy.props.PointerProperty(type=bpy.types.Object)
-    tab: bpy.props.EnumProperty(name="Tab", items=_tab_items)
+    tab: bpy.props.EnumProperty(name="Tab", items=_tab_items, update=_on_tab)
     search: bpy.props.StringProperty(name="Search", description="Filter sliders by name (all tabs)",
                                      options={'TEXTEDIT_UPDATE', 'SKIP_SAVE'})
     symmetric: bpy.props.BoolProperty(name="Symmetry", default=True, update=_on_symmetric,

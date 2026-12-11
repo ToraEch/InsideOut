@@ -8,8 +8,10 @@ WORKSPACE = "Character"
 
 # Layout plan (pure data, unit tested): how the duplicated Layout screen is changed.
 LAYOUT = {
-    "library": {"split_from": "VIEW_3D", "direction": 'VERTICAL', "factor": 0.20, "ui_type": 'ASSETS'},
+    "library": {"split_from": "VIEW_3D", "direction": 'VERTICAL', "factor": 0.14, "ui_type": 'ASSETS',
+                "asset_library": 'LOCAL'},
     "viewport": {"sidebar": True, "toolbar": False, "category": "InsideOut", "shading": 'MATERIAL'},
+    "closeup": {"replaces": 'PROPERTIES', "ui_type": 'VIEW_3D'},
     "bottom": {"ui_type": 'TIMELINE'},
 }
 
@@ -36,10 +38,16 @@ def configure(window, screen):
             left = min((view, new[0]), key=lambda a: a.x)
             left.ui_type = lib["ui_type"]
             view = new[0] if left is view else view
+            try:  # only this file's assets: the user's own libraries do not belong in a character library
+                left.spaces.active.params.asset_library_reference = lib["asset_library"]
+            except (AttributeError, TypeError):
+                pass
     space = view.spaces.active
     vp = LAYOUT["viewport"]
-    space.show_region_ui = vp["sidebar"]
-    space.show_region_toolbar = vp["toolbar"]
+    # region toggles need a window in the context: from a timer without one Blender 5.3 crashes
+    with bpy.context.temp_override(window=window, screen=screen, area=view):
+        space.show_region_ui = vp["sidebar"]
+        space.show_region_toolbar = vp["toolbar"]
     try:
         space.shading.type = vp["shading"]
     except TypeError:
@@ -53,7 +61,90 @@ def configure(window, screen):
     for a in screen.areas:
         if a.type == 'DOPESHEET_EDITOR' and a.y < view.y:
             a.ui_type = LAYOUT["bottom"]["ui_type"]
+    _right_column(window, screen)
+    _set_library(screen)
     return view
+
+
+def _right_column(window, screen):
+    """The Properties editor becomes a face close-up view (the Outliner stays above it)."""
+    cu = LAYOUT["closeup"]
+    for a in screen.areas:
+        if a.type != cu["replaces"]:
+            continue
+        a.ui_type = cu["ui_type"]
+        sp = a.spaces.active
+        with bpy.context.temp_override(window=window, screen=screen, area=a):
+            sp.show_region_ui = False
+            sp.show_region_toolbar = False
+        sp.overlay.show_floor = False
+        sp.overlay.show_axis_x = sp.overlay.show_axis_y = False
+        sp.overlay.show_bones = False  # no bone tips poking through the face
+        sp.overlay.show_extras = False
+        sp.shading.type = 'SOLID'
+        sp.shading.color_type = 'MATERIAL'
+
+
+def _set_library(screen, tries=20):
+    """Show only this file's assets. The browser's params exist only after its first draw,
+    so keep trying for a couple of seconds."""
+    lib = LAYOUT["library"]
+    for a in screen.areas:
+        if a.ui_type == lib["ui_type"]:
+            params = getattr(a.spaces.active, "params", None)
+            if params is None:
+                if tries > 0:
+                    bpy.app.timers.register(lambda: _set_library(screen, tries - 1), first_interval=0.1)
+                return None
+            try:
+                params.asset_library_reference = lib["asset_library"]
+                a.tag_redraw()
+            except (AttributeError, TypeError):
+                pass
+    return None
+
+
+def view_areas(screen):
+    """(main 3D view, [close-up 3D views]) of a screen."""
+    views = [a for a in screen.areas if a.type == 'VIEW_3D']
+    if not views:
+        return None, []
+    main = max(views, key=lambda a: a.width * a.height)
+    return main, [a for a in views if a is not main and a.width < main.width * 0.6]
+
+
+def frame(screen, rig, mode="BODY", closeups_only=False):
+    """Frame the character: the main view on the body or the head, close-ups on the head."""
+    from mathutils import Euler, Vector
+    if rig is None or screen is None:
+        return
+    char = rig.insideout
+    height = max(char.height_cm / 100.0, 0.5)
+    head = rig.pose.bones.get("head")  # posed, so the close-up follows a squat or a twist
+    head_pt = rig.matrix_world @ (head.head + Vector((0, 0, 0.09))) if head else \
+        rig.matrix_world @ Vector((0, 0, height * 0.9))
+    body_pt = rig.matrix_world @ Vector((0, 0, height * 0.5))
+    front = Euler((1.5708, 0.0, 0.0)).to_quaternion()
+    main, closeups = view_areas(screen)
+
+    def aim(area, loc, dist):
+        r3d = area.spaces.active.region_3d
+        r3d.view_rotation = front
+        r3d.view_location = loc
+        r3d.view_distance = dist
+        r3d.view_perspective = 'PERSP'
+        area.tag_redraw()
+
+    if main is not None and not closeups_only:
+        if mode == "FACE":
+            aim(main, head_pt, 0.75)
+        else:
+            aim(main, body_pt, height * 1.62)  # about 6% headroom above and below
+    for a in closeups:  # the close-up shows what the main view does not
+        if mode == "FACE":
+            aim(a, body_pt, height * 2.2)
+        else:
+            aim(a, head_pt + Vector((0, 0, -0.07)), 0.58)
 
 
 class IO_OT_workspace_open(bpy.types.Operator):
@@ -66,19 +157,30 @@ class IO_OT_workspace_open(bpy.types.Operator):
         if ws is not None:
             context.window.workspace = ws
             return {'FINISHED'}
-        base_ws = bpy.data.workspaces.get("Layout") or context.workspace
-        context.window.workspace = base_ws
-        with context.temp_override(workspace=base_ws):
-            bpy.ops.workspace.duplicate()
-        ws = context.window.workspace
-        ws.name = WORKSPACE
-        bpy.app.timers.register(lambda: _finish(context.window, ws), first_interval=0.05)
+        # Duplicate the current workspace (from Layout when possible). The switch to the copy is only
+        # done by Blender on the next event loop, so renaming and layout happen in a timer afterwards:
+        # switching workspaces twice in one call, or renaming before the switch, crashed Blender 5.3.
+        before = set(bpy.data.workspaces.keys())
+        bpy.ops.workspace.duplicate()
+        window = context.window
+        bpy.app.timers.register(lambda: _finish(window, before), first_interval=0.1)
         return {'FINISHED'}
 
 
-def _finish(window, ws):
+def _finish(window, before):
+    new = [w for w in bpy.data.workspaces if w.name not in before]
+    if not new:
+        return 0.1  # the duplicate is not there yet
+    ws = new[0]
+    if window.workspace != ws:
+        return 0.1  # wait for Blender to finish switching
     try:
-        configure(window, window.screen)
+        ws.name = WORKSPACE
+        view = configure(window, window.screen)
+        from ..base import builder
+        rig = builder.active_character()
+        if view is not None and rig is not None:
+            frame(window.screen, rig, "BODY")
     except Exception as e:  # never break the UI over layout cosmetics
         print("InsideOut: workspace layout skipped:", e)
     return None

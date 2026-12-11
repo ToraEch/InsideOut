@@ -28,6 +28,9 @@ class InsideOutPreferences(bpy.types.AddonPreferences):
     live_update: bpy.props.BoolProperty(
         name="Live slider preview", default=True,
         description="Reshape the body while dragging a slider")
+    auto_frame: bpy.props.BoolProperty(
+        name="Frame view on tab change", default=True,
+        description="Face tab frames the head, other tabs the whole body")
     rig_refit_delay: bpy.props.FloatProperty(
         name="Rig refit delay", default=0.6, min=0.1, max=5.0, unit='TIME_ABSOLUTE',
         description="Seconds after the last slider change before the skeleton is refitted")
@@ -42,6 +45,7 @@ class InsideOutPreferences(bpy.types.AddonPreferences):
         col.separator()
         col.label(text="Editing", icon='MODIFIER')
         col.prop(self, "live_update")
+        col.prop(self, "auto_frame")
         col.prop(self, "rig_refit_delay")
 
 
