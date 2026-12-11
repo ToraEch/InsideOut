@@ -170,3 +170,17 @@ def test_squat_is_grounded():
         a = np.empty(len(e.data.vertices) * 3, np.float32)
         e.data.vertices.foreach_get("co", a)
         assert a.reshape(-1, 3)[:, 2].min() == pytest.approx(0.0, abs=2e-3), pid
+
+
+def test_body_has_udim_uvs_for_rendering():
+    from insideout.base import builder
+    rig = builder.create_character(bpy.context, "U")
+    me = rig.insideout.body.data
+    ud = me.uv_layers.get(builder.UDIM_UV)
+    assert ud is not None and ud.active_render and me.uv_layers.active == ud
+    assert me.uv_layers.get("UVMap") is not None  # the MakeHuman atlas stays for MPFB-style assets
+    import numpy as np
+    uv = np.empty(len(me.loops) * 2, np.float32)
+    ud.data.foreach_get("uv", uv)
+    tiles = {1001 + int(u) + 10 * int(v) for u, v in uv.reshape(-1, 2)}
+    assert tiles == {1001, 1002, 1003, 1004}
