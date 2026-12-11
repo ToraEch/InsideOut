@@ -130,8 +130,8 @@ class AnnyBase:
         return out
 
     # ---- evaluation ----------------------------------------------------
-    def rest_vertices(self, phenotypes=None, local_changes=None) -> np.ndarray:
-        """(V, 3) rest-pose vertices in metres (Anny space: Z up)."""
+    def rest_vertices(self, phenotypes=None, local_changes=None, symmetric: bool = False) -> np.ndarray:
+        """(V, 3) rest-pose vertices in metres (Anny space: Z up); ``symmetric`` mirrors left onto right."""
         a = self.arrays
         coeff = self.basis_coefficients(phenotypes)
         basis = a["phen_basis"]
@@ -142,17 +142,57 @@ class AnnyBase:
             for s in np.nonzero(lc)[0]:
                 sl = slice(off[s], off[s + 1])
                 np.add.at(v, idx[sl], lc[s] * dl[sl])
-        return v
+        return self.symmetrise(v, self.vertex_mirror) if symmetric else v
+
+    # ---- symmetry --------------------------------------------------------
+    @property
+    def vertex_mirror(self) -> np.ndarray:
+        """Index of each vertex's mirror image across X (-1 where there is none)."""
+        if getattr(self, "_vmirror", None) is None:
+            t = self.arrays["template_vertices"].astype(np.float64)
+            key = {tuple(np.round(p, 4)): i for i, p in enumerate(t)}
+            self._vmirror = np.array([key.get((round(-p[0], 4) + 0.0, round(p[1], 4), round(p[2], 4)), -1)
+                                      for p in t])
+        return self._vmirror
+
+    @property
+    def bone_mirror(self) -> np.ndarray:
+        """Index of each bone's mirror (``.L`` <-> ``.R``; centre bones map to themselves)."""
+        if getattr(self, "_bmirror", None) is None:
+            names = self.bone_labels
+            idx = {n: i for i, n in enumerate(names)}
+
+            def other(n):
+                if n.endswith(".L"):
+                    return n[:-2] + ".R"
+                if n.endswith(".R"):
+                    return n[:-2] + ".L"
+                return n
+            self._bmirror = np.array([idx.get(other(n), -1) for n in names])
+        return self._bmirror
+
+    @staticmethod
+    def symmetrise(points: np.ndarray, mirror: np.ndarray) -> np.ndarray:
+        """Average every point with its mirror image, so the result is exactly mirror-symmetric.
+        (The MakeHuman targets are a few millimetres lopsided at some extreme bodies.)"""
+        out = points.copy()
+        ok = mirror >= 0
+        mirrored = points[mirror[ok]] * np.array([-1.0, 1.0, 1.0])
+        out[ok] = 0.5 * (points[ok] + mirrored)
+        return out
 
     def _all_coefficients(self, phenotypes, local_changes) -> np.ndarray:
         return np.concatenate([self.basis_coefficients(phenotypes), self.local_coefficients(local_changes)])
 
-    def rest_bones(self, phenotypes=None, local_changes=None) -> tuple[np.ndarray, np.ndarray]:
+    def rest_bones(self, phenotypes=None, local_changes=None, symmetric: bool = False) -> tuple[np.ndarray, np.ndarray]:
         """(heads, tails), each (B, 3)."""
         a = self.arrays
         c = self._all_coefficients(phenotypes, local_changes)
         heads = a["bone_heads"] + np.tensordot(c, a["bone_heads_shapes"], axes=(0, 0))
         tails = a["bone_tails"] + np.tensordot(c, a["bone_tails_shapes"], axes=(0, 0))
+        if symmetric:
+            heads = self.symmetrise(heads, self.bone_mirror)
+            tails = self.symmetrise(tails, self.bone_mirror)
         return heads, tails
 
     # ---- topology --------------------------------------------------------

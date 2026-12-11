@@ -183,3 +183,41 @@ def test_damaged_versions_file(tmp_path):
     (d / "versions.json").write_text("[]")
     with pytest.raises(ValueError):
         up.publish(_strip(), tmp_path)
+
+
+def test_udim_textures_in_looks(tmp_path):
+    ch = _strip()
+    for m in ("roughness", "albedo_detail"):
+        (tmp_path / f"HeroA_{m}.1001.exr").write_bytes(b"v/1\x01")
+    ch.materials[0].textures = {"roughness": (str(tmp_path / "HeroA_roughness.<UDIM>.exr"), "Non-Color"),
+                                "albedo_detail": (str(tmp_path / "HeroA_albedo_detail.<UDIM>.exr"), "ACEScg")}
+    pub = up.publish(ch, tmp_path)
+    stage = Usd.Stage.Open(str(pub.path))
+    tex = stage.GetPrimAtPath("/HeroA/Looks/Skin/Tex_roughness")
+    attr = tex.GetAttribute("inputs:file")
+    assert "<UDIM>" in attr.Get().path
+    assert attr.GetColorSpace() == "Non-Color"
+    assert stage.GetPrimAtPath("/HeroA/Looks/Skin/Tex_albedo_detail").GetAttribute("inputs:file").GetColorSpace() == "ACEScg"
+    surf = UsdShade.Shader(stage.GetPrimAtPath("/HeroA/Looks/Skin/Surface"))
+    src = surf.GetInput("roughness").GetConnectedSources()[0][0]
+    assert src.source.GetPath() == Sdf.Path("/HeroA/Looks/Skin/Tex_roughness")
+
+
+def test_textures_are_copied_into_the_version(tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    for t in (1001, 1002):
+        (src / f"HeroA_roughness.{t}.exr").write_bytes(b"v/1\x01fake")
+    ch = _strip()
+    ch.materials[0].textures = {"roughness": (str(src / "HeroA_roughness.<UDIM>.exr"), "Non-Color")}
+    pub = up.publish(ch, tmp_path / "out")
+    copied = sorted(p.name for p in (pub.path.parent / "textures").iterdir())
+    assert copied == ["HeroA_roughness.1001.exr", "HeroA_roughness.1002.exr"]
+    stage = Usd.Stage.Open(str(pub.path))
+    f = stage.GetPrimAtPath("/HeroA/Looks/Skin/Tex_roughness").GetAttribute("inputs:file").Get()
+    assert f.path == "./textures/HeroA_roughness.<UDIM>.exr"
+    missing = _strip()
+    missing.materials[0].textures = {"roughness": (str(src / "nope.<UDIM>.exr"), "Non-Color")}
+    with pytest.raises(ValueError, match="no files"):
+        up.publish(missing, tmp_path / "out")
+    assert not list((tmp_path / "out" / "HeroA").glob("*.tmp"))  # nothing half-written left behind

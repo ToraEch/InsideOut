@@ -62,6 +62,7 @@ class MaterialData:
     metallic: float = 0.0
     opacity: float = 1.0
     subsurface: float = 0.0
+    textures: dict[str, tuple[str, str]] = field(default_factory=dict)  # map id -> (path with <UDIM>, colour space)
 
 
 @dataclass
@@ -200,6 +201,10 @@ def validate(ch: CharacterData) -> list[str]:
         for k, (off, idx) in m.blend_shapes.items():
             if len(off) != len(idx) or (len(idx) and (min(idx) < 0 or max(idx) >= len(p))):
                 errs.append(f"{m.name}: blend shape {k} is malformed")
+    for mat in ch.materials:
+        for map_id, (path, _cs) in mat.textures.items():
+            if not path.startswith("./") and not udim_files(path):
+                errs.append(f"{mat.name}: texture {map_id} has no files at {path}")
     return errs
 
 
@@ -303,7 +308,10 @@ def _looks(ch: CharacterData, root: str, mesh_names: list[str]) -> str:
                    f'                float inputs:metallic = {_f(mat.metallic)}\n'
                    f'                float inputs:opacity = {_f(mat.opacity)}\n'
                    f'                custom float insideout:subsurface = {_f(mat.subsurface)}\n'
-                   '                token outputs:surface\n            }\n        }\n')
+                   + _texture_inputs(root, n, mat) +
+                   '                token outputs:surface\n            }\n')
+        out.append(_texture_prims(root, n, mat))
+        out.append('        }\n')
     out.append('    }\n\n    over "Geo"\n    {\n')
     known = {prim_name(m.name) for m in ch.materials}
     for m, pn in zip(ch.meshes, mesh_names):
@@ -320,6 +328,42 @@ def _looks(ch: CharacterData, root: str, mesh_names: list[str]) -> str:
                            '            }\n')
         out.append('        }\n')
     out.append('    }\n}\n')
+    return "".join(out)
+
+
+# which UsdPreviewSurface input a map feeds, and from which texture output
+_PREVIEW_INPUT = {"roughness": ("roughness", "r", "float"), "normal": ("normal", "rgb", "normal3f"),
+                  "displacement": ("displacement", "r", "float")}
+
+
+def _texture_inputs(root: str, mat_prim: str, mat: MaterialData) -> str:
+    out = []
+    for map_id, (inp, comp, typ) in _PREVIEW_INPUT.items():
+        if map_id in mat.textures:
+            out.append(f'                {typ} inputs:{inp}.connect = '
+                       f'</{root}/Looks/{mat_prim}/Tex_{map_id}.outputs:{comp}>\n')
+    return "".join(out)
+
+
+def _texture_prims(root: str, mat_prim: str, mat: MaterialData) -> str:
+    if not mat.textures:
+        return ""
+    out = ['\n            def Shader "UV"\n            {\n'
+           '                uniform token info:id = "UsdPrimvarReader_float2"\n'
+           '                string inputs:varname = "st"\n'
+           '                float2 outputs:result\n            }\n']
+    for map_id, (path, cs) in sorted(mat.textures.items()):
+        source = "raw" if cs != "sRGB" else "sRGB"
+        out.append(f'\n            def Shader "Tex_{prim_name(map_id)}"\n            {{\n'
+                   '                uniform token info:id = "UsdUVTexture"\n'
+                   f'                asset inputs:file = @{path}@ (\n'
+                   f'                    colorSpace = {_str(cs)}\n                )\n'
+                   f'                token inputs:sourceColorSpace = "{source}"\n'
+                   f'                float2 inputs:st.connect = </{root}/Looks/{mat_prim}/UV.outputs:result>\n'
+                   '                token inputs:wrapS = "clamp"\n                token inputs:wrapT = "clamp"\n'
+                   f'                custom string insideout:map = {_str(map_id)}\n'
+                   '                float outputs:r\n                float3 outputs:rgb\n                float outputs:a\n'
+                   '            }\n')
     return "".join(out)
 
 
@@ -395,6 +439,30 @@ def next_version(versions: list[dict]) -> int:
     return 1 + max((int(v["number"]) for v in versions), default=0)
 
 
+def udim_files(pattern: str) -> list[Path]:
+    """Existing files of a <UDIM> path pattern."""
+    p = Path(pattern)
+    if "<UDIM>" not in p.name:
+        return [p] if p.exists() else []
+    rx = re.compile("^" + re.escape(p.name).replace(re.escape("<UDIM>"), r"(\d{4})") + "$")
+    return sorted(f for f in p.parent.glob("*") if rx.match(f.name)) if p.parent.exists() else []
+
+
+def _copy_textures(ch: CharacterData, vdir: Path):
+    """Copy every texture set into the version folder so the package stands on its own,
+    and point the materials at the copies (relative paths)."""
+    import shutil
+    for mat in ch.materials:
+        for map_id, (path, cs) in list(mat.textures.items()):
+            if path.startswith("./"):
+                continue
+            files = udim_files(path)
+            (vdir / "textures").mkdir(exist_ok=True)
+            for f in files:
+                shutil.copy2(f, vdir / "textures" / f.name)
+            mat.textures[map_id] = ("./textures/" + Path(path).name, cs)
+
+
 @dataclass
 class Published:
     path: Path               # the root .usda
@@ -428,6 +496,7 @@ def publish(ch: CharacterData, out_root: str | Path, note: str = "", allow_break
     if vdir.exists():
         raise FileExistsError(f"{vdir} already exists")
     tmp.mkdir(exist_ok=True)
+    _copy_textures(ch, tmp)
     names = unique_names([m.name for m in ch.meshes])
     files = {
         f"{slug}.usda": _root(ch, root, version),

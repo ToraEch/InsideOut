@@ -256,14 +256,57 @@ class IO_PT_skin(bpy.types.Panel):
         if film.is_cc4_rig(rig):
             self._draw_lookdev(context, layout, rig)
         else:
-            wrap(layout.box(), context, "Lookdev works on CC4 characters today. InsideOut bodies get it in "
-                 "phase 4.", icon='INFO')
+            self._draw_texture_stack(context, layout)
         header, body = layout.panel("io_skin_texpass", default_closed=True)
         header.label(text="Prop texture pass", icon='TEXTURE')
         if body:
             body.label(text="Breakup, smudges, tone and micro-bump")
             body.operator("insideout.texture_pass", icon='BRUSH_DATA')
         self._draw_gen(context, layout)
+
+    def _draw_texture_stack(self, context, layout):
+        from ..core import texstack as ts
+        from ..wrap import textures
+        rig = builder.active_character(context)
+        if rig is None:
+            return
+        mat = bpy.data.materials.get(textures.MATERIAL_PREFIX + rig.name)
+        row = layout.row()
+        row.scale_y = 1.5
+        row.operator("insideout.textures_create", icon='MATERIAL',
+                     text="Rebuild Skin Material" if mat else "Create Skin Material")
+        if mat is None:
+            wrap(layout, context, "UDIM tiles: head 8K, body, hands and feet 4K. Colour in ACEScg, data raw.")
+            return
+        row = layout.row(align=True)
+        row.operator("insideout.textures_paint", icon='BRUSH_DATA')
+        row.operator("insideout.textures_save", icon='FILE_TICK', text="Save")
+        header, body = layout.panel("io_skin_blood", default_closed=False)
+        header.label(text="Blood and colour", icon='MATERIAL')
+        if body:
+            col = body.column(align=True)
+            for prop, label, _ in textures.CONTROLS:
+                if prop in rig.keys():
+                    col.prop(rig, f'["{prop}"]', text=label, slider=True)
+        header, body = layout.panel("io_skin_layers", default_closed=True)
+        header.label(text="Layers", icon='RENDERLAYERS')
+        if body:
+            try:
+                st = textures.stack(rig)
+            except ValueError as e:
+                body.label(text=str(e), icon='ERROR')
+                return
+            for spec in ts.MAPS:
+                col = body.column(align=True)
+                col.label(text=spec.label, icon='IMAGE_DATA' if spec.colorspace == ts.ACESCG else 'IMAGE_ZDEPTH')
+                for la in reversed(st.for_map(spec.id)):
+                    r = col.row(align=True)
+                    r.active = la.enabled
+                    r.label(text=f"   {la.name}", icon='NODE_TEXTURE' if la.kind == "PROCEDURAL" else 'BRUSH_DATA')
+                    r.label(text=f"{la.blend.title()} {la.opacity:.0%}")
+            bad = st.shipping_ok()
+            if bad:
+                wrap(body.box(), context, "Concept-only layers are on: " + ", ".join(bad), icon='ERROR')
 
     def _draw_lookdev(self, context, layout, rig):
         row = layout.row()
