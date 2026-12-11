@@ -3,7 +3,7 @@
 so the workspace already shows where each control will live."""
 
 PLANNED = {
-    "HEALTH": (2, [
+    "HEALTH": (4, [  # needs our own body base (plan phase 4); phase 2 is the USD package
         ("Lifestyle", ["Fitness", "Training type (endurance / strength)", "Body fat distribution",
                        "Posture", "Biological age offset"]),
         ("Health", ["Malnourished", "Dehydration", "Illness", "Long immobility wasting",

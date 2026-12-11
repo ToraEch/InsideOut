@@ -28,7 +28,8 @@ OK_ERRORS = ("poll() failed", "context is incorrect")
 def _seeds(default):
     env = os.environ.get("INSIDEOUT_STRESS_SEEDS")
     if env:
-        return [int(s) for s in env.split(",")] if "," in env else list(range(int(env)))
+        # "30" means seeds 0..29; "4,9,37" (or "37,") is a list
+        return [int(s) for s in env.split(",") if s.strip()] if "," in env else list(range(int(env)))
     return default
 
 
@@ -162,6 +163,15 @@ class Monkey:
         if rig:
             rig.name = self.rng.choice(["Renamed", "A" * 70, "名前", "x.001"])
 
+    def publish(self):
+        if self.pick() is None:
+            return
+        try:
+            self.op(bpy.ops.insideout.package_publish, directory=os.path.join(self.tmp, "usd"),
+                    allow_breaking=self.rng.random() < 0.5)
+        except RuntimeError as e:
+            assert "Publish failed" in str(e)  # e.g. strict mode after a rename: reported, not a crash
+
     def save_reload(self):
         if self.rng.random() < 0.3:
             p = os.path.join(self.tmp, "s.blend")
@@ -170,7 +180,7 @@ class Monkey:
 
     ACTIONS = [("add", 3), ("slider", 12), ("burst", 4), ("symmetry", 2), ("tab", 3), ("randomise", 4),
                ("reset", 2), ("lock", 2), ("pose", 4), ("refit", 2), ("preset", 2), ("delete_body", 1),
-               ("delete_rig", 1), ("rename", 1), ("save_reload", 1)]
+               ("delete_rig", 1), ("rename", 1), ("save_reload", 1), ("publish", 1)]
 
     def check(self):
         for rig in self.chars():

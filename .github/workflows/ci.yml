@@ -75,7 +75,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: pip install numpy pytest pytest-cov hypothesis
+      - run: pip install numpy pytest pytest-cov hypothesis usd-core
       - name: Unit, golden and property tests (core coverage must stay above 95%)
         run: python -m pytest -q tests/unit tests/property --cov=insideout.core --cov-report=term --cov-fail-under=95
 
@@ -105,6 +105,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libxkbcommon0 libsm6
       - run: pip install "bpy==${{ env.BPY_VERSION }}" pytest pytest-cov
+      - if: runner.os == 'Linux'  # Pixar USD checks of published packages (on Windows its DLLs clash with bpy's)
+        run: pip install usd-core
       - name: Blender tests (coverage of the whole add-on must stay above 72%)
         run: python -m pytest -q tests/blender --durations=10 --cov=insideout --cov-report=term --cov-fail-under=72
 

@@ -3,6 +3,7 @@
 
     blender -b char.blend --python tools/io_headless.py -- rebuild-lookdev --rig HeroA --out out.blend
     blender -b --python tools/io_headless.py -- new-character --name Test --preset body.json --out test.blend
+    blender -b char.blend --python tools/io_headless.py -- publish --rig HeroA --out //usd --note "new brows"
 """
 
 import argparse
@@ -65,6 +66,20 @@ def _new(args):
     return rep
 
 
+def _publish(args):
+    from .wrap import package
+    rig = bpy.data.objects.get(args.rig)
+    if rig is None:
+        raise SystemExit(f"no object named {args.rig!r}")
+    try:
+        pub = package.publish(rig, args.out, args.note, allow_breaking=not args.strict)
+    except (ValueError, OSError) as e:
+        raise SystemExit(f"publish failed: {e}") from None
+    rep = {"version": pub.version, "path": str(pub.path), "breaking": pub.breaking}
+    print("INSIDEOUT", json.dumps(rep))
+    return rep
+
+
 def main(argv=None):
     if argv is None:
         argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
@@ -81,5 +96,11 @@ def main(argv=None):
     n.add_argument("--preset", default="")
     n.add_argument("--out", default="")
     n.set_defaults(fn=_new)
+    p = sub.add_parser("publish", help="publish a character as a new version of its USD package")
+    p.add_argument("--rig", required=True)
+    p.add_argument("--out", required=True, help="packages folder; the character gets <out>/<Name>/")
+    p.add_argument("--note", default="", help="what changed in this version")
+    p.add_argument("--strict", action="store_true", help="refuse a version that would break animation")
+    p.set_defaults(fn=_publish)
     args = ap.parse_args(argv)
     return args.fn(args)
