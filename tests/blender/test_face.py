@@ -54,6 +54,14 @@ def test_build_face_shapes(ict):
     # face parts: eyes, teeth, tongue, lashes, driven by the body's keys
     parts = bpy.data.objects[rig.name + face.PARTS_SUFFIX]
     assert len(parts.data.materials) == len(face.PART_SET)
+    assert face.EYE_UV in parts.data.uv_layers
+    assert bpy.data.materials["IO_Face_eyeball_l"].get("io_eye")
+    # the strip that closed the base lips is see-through, and only a strip
+    slot = body.data.materials.find(face.SEAM_MATERIAL)
+    assert slot >= 0
+    mi = np.empty(len(body.data.polygons), np.int32)
+    body.data.polygons.foreach_get("material_index", mi)
+    assert 4 <= (mi == slot).sum() < 200
     assert {g.name for g in parts.vertex_groups} == {"head", "eye.L", "eye.R"}
     kb = parts.data.shape_keys.key_blocks["jawOpen"]
     assert kb.driver_add("value").driver.variables[0].targets[0].id == body.data.shape_keys

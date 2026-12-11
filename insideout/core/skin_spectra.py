@@ -178,22 +178,30 @@ def fit_spectral(wavelengths, reflectance, oxygen: float = 0.75) -> tuple["SkinF
     kb = kb * kb_s
     model = np.exp(c[None] - np.outer(m, km) - np.outer(b, kb))
     spec_rms = float(np.sqrt(np.mean((np.log(model) - np.log(r)) ** 2)))
-    # RGB: albedo of the measured people, regressed on the fitted amounts
+    # RGB: project the spectral model itself. Each coefficient is the slope of log RGB albedo
+    # against the amount, around the average person, so every sigma keeps the sign of its
+    # absorption spectrum (always positive). Regressing measured RGB on the amounts instead
+    # let melanin and blood trade off and gave blood negative red and green.
     alb = np.clip(reflectance_to_acescg(wl, r), 1e-4, None)
-    X = np.stack([np.ones(p), -m, -b], 1)
-    coef, *_ = np.linalg.lstsq(X, np.log(alb), rcond=None)
-    lb, sm, sb = coef
+    mm, bm = float(m.mean()), float(b.mean())
+
+    def slope(shape, amounts, other):
+        spec = np.exp(c[None] - other[None] - np.outer(amounts, shape))
+        rgb = np.log(np.clip(reflectance_to_acescg(wl, spec), 1e-6, None))
+        return -np.polyfit(amounts, rgb, 1)[0]
+
+    db = np.linspace(max(bm - 0.3, 0.0), bm + 0.3, 7)
+    dm = np.linspace(max(mm - 0.3, 0.0), mm + 0.3, 7)
+    sb = slope(kb, db, mm * km)
+    sm = slope(km, dm, bm * kb)
+    mean_rgb = np.log(np.clip(reflectance_to_acescg(wl, np.exp(c - mm * km - bm * kb)[None])[0], 1e-6, None))
+    lb = mean_rgb + mm * sm + bm * sb
     pred = lb - np.outer(m, sm) - np.outer(b, sb)
     rms = float(np.sqrt(np.mean((pred - np.log(alb)) ** 2)))
     worst = float(np.max(np.abs(np.exp(pred) / alb - 1)))
     # deoxygenated blood (cold, pale, bruise): same amounts, the deoxy-haemoglobin shape
     kd = blood_absorption(wl, 0.0) * (kb.mean() / blood_absorption(wl, oxygen).mean())
-    bb = np.linspace(0.0, 1.5, 7)
-    a_oxy = reflectance_to_acescg(wl, np.exp(c[None] - np.outer(bb, kb) - 0.3 * km[None]))
-    a_deo = reflectance_to_acescg(wl, np.exp(c[None] - np.outer(bb, kd) - 0.3 * km[None]))
-    s_oxy = -np.polyfit(bb, np.log(np.clip(a_oxy, 1e-5, None)), 1)[0]
-    s_deo = -np.polyfit(bb, np.log(np.clip(a_deo, 1e-5, None)), 1)[0]
-    sigma_deoxy = sb * s_deo / np.maximum(s_oxy, 1e-6)
+    sigma_deoxy = slope(kd, db, mm * km)
     detail = dict(wavelengths=wl, base_spectrum=np.exp(c), melanin_shape=km, blood_shape=kb, spectral_rms_log=spec_rms,
                   albedo=alb, sigma_deoxy=sigma_deoxy)
     return SkinFit(np.exp(lb), sm, sb, m, b, rms, worst), detail

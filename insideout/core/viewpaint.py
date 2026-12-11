@@ -306,6 +306,40 @@ def project(tx: Texels, painted: list[tuple[Guides, np.ndarray]], power: float =
     return out, weight
 
 
+def confidence(tx: Texels, painted: list[tuple[Guides, np.ndarray]], lo: float = 0.45, hi: float = 0.75,
+               depth_tol: float = 0.004, neck: float = 0.03, soften: int = 6) -> np.ndarray:
+    """How much to trust the painting per texel, 0..1: the best view must look at the
+    texel within about 45 degrees (``hi`` = cos 41) to count fully; nearer grazing it fades
+    out, so profile views are never stretched round the back of the head. It also fades over
+    ``neck`` metres above the lowest point of the tile, so the painting meets the unpainted
+    body below without a line. Texels the painting does not cover fall back to the
+    procedural skin (detail 1)."""
+    m = tx.mask
+    p = tx.pos[m]
+    n = tx.nrm[m]
+    best = np.zeros(len(p))
+    for g, _img in painted:
+        v = g.view
+        x, y, z = v.project(p)
+        w, h = v.size
+        inb = (x >= 0) & (x < w) & (y >= 0) & (y < h) & (z > 0)
+        xi = np.clip(x.astype(int), 0, w - 1)
+        yi = np.clip(y.astype(int), 0, h - 1)
+        vis = inb & (z <= g.depth[yi, xi] + depth_tol) & g.mask[yi, xi]
+        to_cam = v.position - p
+        to_cam /= np.linalg.norm(to_cam, axis=1, keepdims=True)
+        best = np.maximum(best, np.where(vis, (n * to_cam).sum(1), 0.0))
+    t = np.clip((best - lo) / max(hi - lo, 1e-6), 0, 1)
+    if neck > 0 and len(p):
+        zl = p[:, 2].min()
+        t *= np.clip((p[:, 2] - zl) / neck, 0, 1)
+    out = np.zeros((tx.res, tx.res))
+    out[m] = t * t * (3 - 2 * t)
+    if soften:
+        out = _blur(out[..., None], m, soften)[..., 0] * m
+    return np.clip(out, 0, 1)
+
+
 def sh_basis(n: np.ndarray) -> np.ndarray:
     """Second-order real spherical harmonics (9) of unit normals (k, 3)."""
     x, y, z = n[:, 0], n[:, 1], n[:, 2]
@@ -474,8 +508,12 @@ def bake_tile(points, faces, face_uv, uv, tile: int, res: int, painted: list[tup
     seen = wt > 0
     filled = fill(col, seen, tx.mask)
     pad = filled.sum(-1) > 0
-    radius = delight_radius if delight_radius is not None else max(4, res // 16)  # ~4 cm on the head tile
+    # each view was already delit against its normals; this pass only evens out what is left
+    # between views, so it is wide: a narrow one would flatten brows and lips too
+    radius = delight_radius if delight_radius is not None else max(8, res // 5)
     lit = delight(filled, pad, radius=radius)
     detail = to_detail(lit, pad, albedo)
+    conf = confidence(tx, painted)
+    detail = 1.0 + (detail - 1.0) * conf[..., None]
     cov = float(seen[tx.mask].mean()) if tx.mask.any() else 0.0
     return Bake(detail, cov, tx)

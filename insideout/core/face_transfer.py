@@ -13,7 +13,7 @@
 Expression names follow ARKit (eyeBlinkLeft ... ; Left is the character's left)."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -146,7 +146,12 @@ def find_head(verts: np.ndarray, faces: np.ndarray, head_faces: np.ndarray) -> H
     if not len(cand):
         raise ValueError("could not find the nose tip on this head")
     nose = hv[cand[hv[cand, 1].argmin()]]               # most forward (-Y) point on the midline
-    return Head(idx, cf, dict(eye_l=eye_l, eye_r=eye_r, teeth=teeth, nose_tip=nose), inner)
+    # eyeball size, and how far it reaches forward (-Y): the lids were built around both
+    radius = [float(np.linalg.norm(verts[e] - verts[e].mean(0), axis=1).mean()) for e in eyes]
+    front = [float(verts[e][:, 1].min()) for e in eyes]
+    return Head(idx, cf, dict(eye_l=eye_l, eye_r=eye_r, teeth=teeth, nose_tip=nose,
+                              eye_l_radius=radius[0], eye_r_radius=radius[1],
+                              eye_l_front=front[0], eye_r_front=front[1]), inner)
 
 
 # ---------------------------------------------------------------- fitting
@@ -157,6 +162,7 @@ class FaceFit:
     similarity: tuple            # (s, R, t) ICT -> target
     points: np.ndarray           # all ICT vertices, fitted into the target head
     residual: float              # median skin distance to the target surface (m)
+    part_scale: dict = field(default_factory=dict)   # extra scale on rigid parts (eyeballs)
 
 
 def carry(old: np.ndarray, new: np.ndarray, query: np.ndarray, k: int = 8) -> np.ndarray:
@@ -204,7 +210,20 @@ def fit_face(ict: IctFace, target: np.ndarray, target_faces: np.ndarray, anchors
         sl = ict.part(part)
         s, r, t = nricp.similarity(allp[sl], out[sl], scale=False)
         out[sl] = nricp.apply(1.0, r, t, allp[sl])
-    return FaceFit(sim, out, res.residual)
+    # eyeballs take the base's eyeball place and size, so they fill the lids the head was built around
+    scale = {}
+    for side in ("l", "r"):
+        rad = anchors.get(f"eye_{side}_radius")
+        if not rad:
+            continue
+        sl = ict.part(f"eyeball_{side}")
+        c = out[sl].mean(0)
+        own = float(np.linalg.norm(out[sl] - c, axis=1).mean())
+        scale[f"eyeball_{side}"] = rad / own
+        out[sl] = np.asarray(anchors[f"eye_{side}"], float) + (out[sl] - c) * (rad / own)
+        if f"eye_{side}_front" in anchors:      # the cornea where the base eye's front was
+            out[sl, 1] += anchors[f"eye_{side}_front"] - out[sl][:, 1].min()
+    return FaceFit(sim, out, res.residual, scale)
 
 
 # ---------------------------------------------------------------- closest points and transfer

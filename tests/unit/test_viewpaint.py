@@ -220,3 +220,23 @@ def test_project_matches_view_exposure_and_prefers_the_facing_view(head):
     assert np.median(err) < 0.03       # the 1.4x brighter profiles were matched back
     col2, _ = vp.project(tx, painted, match=False)
     assert np.median(np.abs(col2[seen] - field(tx.pos[seen]))) > np.median(err)
+
+
+@needs_base
+def test_confidence_fades_where_no_view_looks_straight(head):
+    pts, faces, fuv, uv, center = head
+    c, r = vp.framing(pts[np.unique(faces)])
+    tx = vp.texels(pts, faces, fuv, uv, 1001, 96)
+    front = [(vp.guides(pts, faces, None, v), None) for v in vp.orbit_views(c, r, ("front",), size=(128, 128))]
+    conf = vp.confidence(tx, front, neck=0.0, soften=0)
+    m = tx.mask
+    facing_front = -tx.nrm[m][:, 1]                       # the base faces -Y
+    got = conf[m]
+    assert np.median(got[facing_front > 0.9]) == 1.0          # (teeth and eyes behind the lips are hidden)
+    assert got[facing_front < 0.3].max() == 0.0          # never stretched past ~70 degrees
+    assert ((0 <= conf) & (conf <= 1)).all() and (conf[~m] == 0).all()
+    # the neck fade: the lowest texels get nothing even when seen head-on
+    allv = [(vp.guides(pts, faces, None, v), None) for v in vp.orbit_views(c, r, size=(128, 128))]
+    conf = vp.confidence(tx, allv, neck=0.03, soften=0)
+    z = tx.pos[m][:, 2]
+    assert conf[m][z < z.min() + 0.002].max() < 0.1

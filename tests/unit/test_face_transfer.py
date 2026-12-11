@@ -109,9 +109,13 @@ def test_fit_and_transfer_on_the_base_head(fitted):
     assert h.anchors["eye_l"][0] > 0 > h.anchors["eye_r"][0]
     assert 0.9 < fit.similarity[0] < 1.1            # ICT's head is about the base head's size
     assert fit.residual < 0.001
-    # eyeballs stay round after fitting (rigid parts)
+    # eyeballs stay round (rigid, uniformly scaled) and take the base eyeball's size and front
     sl = ict.part("eyeball_l")
-    np.testing.assert_allclose(np.ptp(fit.points[sl], 0), np.ptp(ict.neutral[sl], 0) * 1.0, rtol=0.05)
+    k = fit.part_scale["eyeball_l"]
+    np.testing.assert_allclose(np.ptp(fit.points[sl], 0), np.ptp(ict.neutral[sl], 0) * k, rtol=0.05)
+    p = fit.points[sl]
+    assert np.linalg.norm(p - p.mean(0), axis=1).mean() == pytest.approx(h.anchors["eye_l_radius"], rel=1e-6)
+    assert p[:, 1].min() == pytest.approx(h.anchors["eye_l_front"], abs=1e-9)
     shapes = ft.transfer(ict, fit, v[h.vertices], names=["jawOpen", "eyeBlink_L", "mouthSmile_R"])
     assert set(shapes) == {"jawOpen", "eyeBlinkLeft", "mouthSmileRight"}
     hv = v[h.vertices]
@@ -124,3 +128,25 @@ def test_fit_and_transfer_on_the_base_head(fitted):
     # the back of the skull does not move
     back = hv[:, 1] > hv[:, 1].max() - 0.03
     assert jaw[back].max() == 0.0
+
+
+def test_eye_uv_and_lip_seam():
+    from insideout.core import face_transfer as _  # noqa: F401  (keeps the import order of the module)
+    pytest.importorskip("bpy")
+    from insideout.wrap import face
+    # a unit sphere: the front pole maps to the centre, the equator to radius 0.5
+    th = np.linspace(0, np.pi, 30)
+    ph = np.linspace(0, 2 * np.pi, 30)
+    T, P = np.meshgrid(th, ph)
+    pts = np.stack([np.sin(T) * np.cos(P), -np.cos(T), np.sin(T) * np.sin(P)], -1).reshape(-1, 3)
+    uv = face.eye_uv(pts, np.zeros(3), 1.0)
+    r = np.linalg.norm(uv - 0.5, axis=1)
+    front = pts[:, 1] < -0.999
+    assert np.allclose(r[front], 0, atol=1e-6)
+    assert (r <= 0.5 + 1e-9).all() and np.allclose(r[pts[:, 1] > 0.01], 0.5)
+    # lip seam: a strip whose far edge moves away is found, the rest is not
+    v = np.array([[0, 0, 0], [1, 0, 0], [1, 0, 0.01], [0, 0, 0.01], [0, 0, 1], [1, 0, 1]], float)
+    f = np.array([[0, 1, 2, 3], [3, 2, 5, 4]])
+    d = np.zeros_like(v)
+    d[[2, 3, 4, 5], 2] = 0.2
+    assert face.lip_seam(v, f, d).tolist() == [0]
