@@ -1,0 +1,18 @@
+{
+  "checked": "2026-12-10, from each Hugging Face model card / LICENSE file",
+  "summary": "Everything Qwen-Image 2.1 (both diffusion models, VAE, texture-fix VAE, Fun ControlNet, and the repo the text encoder came from) is under the Qwen RESEARCH LICENSE: non-commercial = research or evaluation only. Using it commercially would need a separate commercial license from Qwen (model-business@notice.qwencloud.com). The SDXL route (RealVisXL openrail++, xinsir ControlNet apache-2.0, IP-Adapter apache-2.0) allows commercial use.",
+  "files": [
+    {"file": "models/diffusion_models/qwen_image_2.1_int8_convrot.safetensors", "repo": "Comfy-Org/Qwen-Image-2.1 (from Qwen/Qwen-Image-2.1)", "license": "Qwen Research License Agreement (2026-09-20)", "commercial": "no", "note": "non-commercial = research or evaluation only; commercial needs separate license"},
+    {"file": "models/diffusion_models/qwen_image_2.1_turbo_int8_convrot.safetensors", "repo": "Comfy-Org/Qwen-Image-2.1 (from Qwen/Qwen-Image-2.1-Turbo)", "license": "Qwen Research License Agreement", "commercial": "no"},
+    {"file": "models/text_encoders/qwen3vl_8b_int8_convrot.safetensors", "repo": "Comfy-Org/Qwen-Image-2.1", "license": "repo card: Qwen Research License (other/qwen-research)", "commercial": "no (as distributed in this repo)", "note": "upstream Qwen3-VL-8B may be Apache-2.0; not verified. Moot anyway, since the diffusion model it feeds is research-only."},
+    {"file": "models/vae/qwen_image_2.1_vae_bf16.safetensors", "repo": "Comfy-Org/Qwen-Image-2.1", "license": "Qwen Research License Agreement", "commercial": "no"},
+    {"file": "models/vae/texture_fix_vae_for_qwen_image_2.1_bf16.safetensors", "repo": "madebyollin/texture-fix-vae-for-qwen-image-2.1", "license": "Qwen Research License Agreement (finetune of the Qwen VAE)", "commercial": "no", "note": "card says non-commercial/research use only; attribution 'Built with Qwen'"},
+    {"file": "models/model_patches/qwen_image_2.1_fun_controlnet_union_int8_convrot.safetensors", "repo": "Comfy-Org/Qwen-Image-2.1 (from alibaba-pai/Qwen-Image-2.1-Fun-Controlnet-Union)", "license": "Qwen Research License Agreement", "commercial": "no"},
+    {"file": "models/checkpoints/RealVisXL_V5.0_fp16.safetensors", "repo": "SG161222/RealVisXL_V5.0", "license": "openrail++ (CreativeML Open RAIL++-M)", "commercial": "yes", "note": "commercial use allowed, subject to the license's use-based restrictions"},
+    {"file": "models/controlnet/controlnet_union_sdxl_promax.safetensors", "repo": "xinsir/controlnet-union-sdxl-1.0 (diffusion_pytorch_model_promax.safetensors)", "license": "apache-2.0", "commercial": "yes"},
+    {"file": "models/ipadapter/ip-adapter-plus_sdxl_vit-h.safetensors", "repo": "h94/IP-Adapter", "license": "apache-2.0", "commercial": "yes"},
+    {"file": "models/clip_vision/CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors", "repo": "h94/IP-Adapter (models/image_encoder/model.safetensors)", "license": "apache-2.0 (repo); original LAION OpenCLIP ViT-H-14 is MIT", "commercial": "yes"},
+    {"file": "custom_nodes/ComfyUI_IPAdapter_plus", "repo": "github.com/cubiq/ComfyUI_IPAdapter_plus @ a0f451a", "license": "GPL-3.0 (code only; does not affect images you make)", "commercial": "yes"},
+    {"file": "ComfyUI 0.48.0 portable", "repo": "github.com/Comfy-Org/ComfyUI", "license": "GPL-3.0 (code only)", "commercial": "yes"}
+  ]
+}
