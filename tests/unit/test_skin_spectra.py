@@ -73,3 +73,33 @@ def test_read_nist_layout(tmp_path):
     import json
     rep = json.loads(out.read_text())
     assert rep["people"] == people and len(rep["sigma_m"]) == 3
+
+
+def test_absorption_shapes():
+    wl = np.arange(380, 781, 5)
+    km = ss.melanin_absorption(wl)
+    assert km[0] > 5 * km[-1] and ss.melanin_absorption(500) == pytest.approx(1.0)
+    kb = ss.blood_absorption(wl)
+    # Soret band in the violet, Q bands in the green, almost nothing in the red
+    assert kb[wl == 415 - 415 % 5].item() > kb[wl == 545].item() > kb[wl == 650].item() * 20
+    assert kb[wl == 575].item() > kb[wl == 600].item() * 3
+
+
+def test_spectral_fit_recovers_amounts_and_keeps_blood_physical():
+    rng = np.random.default_rng(7)
+    wl = np.arange(250, 2501, 3)
+    base = 0.55 + 0.2 * (wl - 380) / 400.0
+    m = rng.uniform(0.0, 1.5, 60)
+    b = rng.uniform(0.2, 1.2, 60)
+    spec = base * np.exp(-(np.outer(m, 0.6 * ss.melanin_absorption(wl)) + np.outer(b, 0.3 * ss.blood_absorption(wl))))
+    spec *= np.exp(rng.normal(0, 0.003, spec.shape))
+    f, detail = ss.fit_spectral(wl, spec)
+    assert detail["spectral_rms_log"] < 0.01 and f.rms_log < 0.02
+    assert np.corrcoef(f.melanin, m)[0, 1] > 0.99 and np.corrcoef(f.blood, b)[0, 1] > 0.98
+    # physical signs: both pigments absorb in every channel; melanin most in blue, blood most in green
+    assert (f.sigma_m > 0).all() and (f.sigma_b > 0).all()
+    assert f.sigma_m[2] > f.sigma_m[1] > f.sigma_m[0]
+    assert f.sigma_b[1] > f.sigma_b[0]
+    assert f.blood.min() == pytest.approx(0.1) and f.melanin.min() == pytest.approx(0.05)
+    with pytest.raises(ValueError):
+        ss.fit_spectral(wl, spec[:2])

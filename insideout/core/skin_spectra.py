@@ -8,9 +8,13 @@ CIE 1931 observer, and the texture stack's melanin / blood absorption model
 
     albedo = base * exp(-(m * sigma_m + b * sigma_b))
 
-Per person: melanin m and blood b. Shared: base, sigma_m, sigma_b (per channel). In log
-space the model is bilinear, so it is solved by alternating linear least squares, then
-scaled so the measured people span melanin 0.05..0.95 and blood 0.5 on average."""
+Per person: melanin m and blood b. Shared: base, sigma_m, sigma_b (per channel).
+
+``fit_spectral`` is the one to use: it pins the two absorption shapes to the literature
+(melanin's lambda^-3.33 power law, haemoglobin's measured extinction) and solves the
+amounts per person, so the blood axis behaves physically. ``fit`` is the plain RGB
+version (bilinear, alternating least squares); on real data it can trade blood for overall
+brightness, which is why the film uses the spectral fit."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -84,6 +88,37 @@ def reflectance_to_acescg(wavelengths, reflectance) -> np.ndarray:
     return out.reshape(r.shape[:-1] + (3,))
 
 
+# Oxy- and deoxy-haemoglobin molar extinction (cm^-1 / M), coarse samples of Prahl's 1999
+# compilation (OMLC); only the spectral shape matters here, the amounts are fitted.
+HB_TABLE = np.array([
+    # nm, HbO2, Hb
+    (380, 112000, 117000), (390, 166000, 168000), (400, 266232, 223296), (410, 466840, 303956),
+    (420, 480360, 407560), (430, 214120, 528600), (440, 64188, 413280), (450, 62816, 103292),
+    (460, 44480, 23388), (470, 33209, 16156), (480, 26629, 14550), (490, 23684, 16684),
+    (500, 20932, 20862), (510, 20035, 25773), (520, 24202, 31589), (530, 39956, 39036),
+    (540, 53236, 46592), (550, 43016, 53412), (560, 32613, 53788), (570, 44496, 45072),
+    (576, 55540, 41000), (580, 50104, 37020), (590, 14400, 28324), (600, 3200, 14677),
+    (610, 1506, 9443), (620, 942, 6509), (630, 610, 5148), (640, 442, 4345), (650, 368, 3750),
+    (660, 320, 3227), (670, 294, 2795), (680, 277, 2407), (690, 276, 2052), (700, 290, 1794),
+    (720, 348, 1348), (740, 446, 1102), (760, 586, 1548), (780, 710, 1075),
+], float)
+
+
+def melanin_absorption(wl) -> np.ndarray:
+    """Melanin absorption shape, the lambda^-3.33 power law (Jacques 1998), 1 at 500 nm."""
+    return (np.asarray(wl, float) / 500.0) ** -3.33
+
+
+def blood_absorption(wl, oxygen: float = 0.75) -> np.ndarray:
+    """Whole-blood absorption shape at the given oxygen saturation, 1 at its mean over 380-780 nm.
+    Skin capillaries average about 75% saturation."""
+    wl = np.asarray(wl, float)
+    oxy = np.interp(wl, HB_TABLE[:, 0], HB_TABLE[:, 1])
+    deo = np.interp(wl, HB_TABLE[:, 0], HB_TABLE[:, 2])
+    k = oxygen * oxy + (1 - oxygen) * deo
+    return k / np.interp(WAVELENGTHS, HB_TABLE[:, 0], oxygen * HB_TABLE[:, 1] + (1 - oxygen) * HB_TABLE[:, 2]).mean()
+
+
 @dataclass
 class SkinFit:
     base: np.ndarray        # (3,)
@@ -98,6 +133,70 @@ class SkinFit:
         m = np.asarray(m, float)[..., None]
         b = np.asarray(b, float)[..., None]
         return self.base * np.exp(-(m * self.sigma_m + b * self.sigma_b))
+
+
+def fit_spectral(wavelengths, reflectance, oxygen: float = 0.75) -> tuple["SkinFit", dict]:
+    """Physically pinned fit: in log reflectance, every person is a shared base spectrum minus
+    melanin times the melanin absorption shape minus blood times the haemoglobin shape. The
+    shapes are fixed from the literature, so the two axes mean what they say (more blood never
+    brightens skin). The amounts per person and the base spectrum are solved together by linear
+    least squares; then the RGB model's coefficients are fitted to those amounts.
+    Returns (RGB fit, spectral detail)."""
+    wl = np.asarray(wavelengths, float)
+    r = np.asarray(reflectance, float)
+    if np.nanmax(r) > 1.5:
+        r = r / 100.0
+    vis = (wl >= WAVELENGTHS[0]) & (wl <= WAVELENGTHS[-1])
+    wl, r = wl[vis], np.clip(r[:, vis], 1e-4, None)
+    p, nl = r.shape
+    if p < 3:
+        raise ValueError("need at least three people to fit")
+    km, kb = melanin_absorption(wl), blood_absorption(wl, oxygen)
+    y = np.log(r).ravel()
+    # unknowns: c (nl), m (p), b (p)
+    rows = p * nl
+    A = np.zeros((rows, nl + 2 * p))
+    pi = np.repeat(np.arange(p), nl)
+    li = np.tile(np.arange(nl), p)
+    A[np.arange(rows), li] = 1.0
+    A[np.arange(rows), nl + pi] = -km[li]
+    A[np.arange(rows), nl + p + pi] = -kb[li]
+    sol, *_ = np.linalg.lstsq(A, y, rcond=None)
+    c, m, b = sol[:nl], sol[nl:nl + p], sol[nl + p:]
+    # gauge: the fairest person 0.05 melanin, the 99th percentile 0.95; the least blood 0.1 and mean 0.5
+    lo, hi = np.percentile(m, 0), np.percentile(m, 99)
+    km_s = (hi - lo) / 0.9
+    c = c - km * (lo - 0.05 * km_s)
+    m = (m - lo) / km_s + 0.05
+    km = km * km_s
+    blo = b.min()
+    c = c - kb * blo
+    b = b - blo
+    kb_s = b.mean() / 0.4 if b.mean() > 0 else 1.0
+    b = b / kb_s + 0.1
+    c = c + kb * (0.1 * kb_s)
+    kb = kb * kb_s
+    model = np.exp(c[None] - np.outer(m, km) - np.outer(b, kb))
+    spec_rms = float(np.sqrt(np.mean((np.log(model) - np.log(r)) ** 2)))
+    # RGB: albedo of the measured people, regressed on the fitted amounts
+    alb = np.clip(reflectance_to_acescg(wl, r), 1e-4, None)
+    X = np.stack([np.ones(p), -m, -b], 1)
+    coef, *_ = np.linalg.lstsq(X, np.log(alb), rcond=None)
+    lb, sm, sb = coef
+    pred = lb - np.outer(m, sm) - np.outer(b, sb)
+    rms = float(np.sqrt(np.mean((pred - np.log(alb)) ** 2)))
+    worst = float(np.max(np.abs(np.exp(pred) / alb - 1)))
+    # deoxygenated blood (cold, pale, bruise): same amounts, the deoxy-haemoglobin shape
+    kd = blood_absorption(wl, 0.0) * (kb.mean() / blood_absorption(wl, oxygen).mean())
+    bb = np.linspace(0.0, 1.5, 7)
+    a_oxy = reflectance_to_acescg(wl, np.exp(c[None] - np.outer(bb, kb) - 0.3 * km[None]))
+    a_deo = reflectance_to_acescg(wl, np.exp(c[None] - np.outer(bb, kd) - 0.3 * km[None]))
+    s_oxy = -np.polyfit(bb, np.log(np.clip(a_oxy, 1e-5, None)), 1)[0]
+    s_deo = -np.polyfit(bb, np.log(np.clip(a_deo, 1e-5, None)), 1)[0]
+    sigma_deoxy = sb * s_deo / np.maximum(s_oxy, 1e-6)
+    detail = dict(wavelengths=wl, base_spectrum=np.exp(c), melanin_shape=km, blood_shape=kb, spectral_rms_log=spec_rms,
+                  albedo=alb, sigma_deoxy=sigma_deoxy)
+    return SkinFit(np.exp(lb), sm, sb, m, b, rms, worst), detail
 
 
 def fit(albedo: np.ndarray, iterations: int = 200, init=None) -> SkinFit:

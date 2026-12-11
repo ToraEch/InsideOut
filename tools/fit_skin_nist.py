@@ -35,16 +35,18 @@ def main(argv=None):
     ap.add_argument("--out", default=os.path.join(os.path.dirname(__file__), "..", "insideout", "data", "skin_fit.json"))
     a = ap.parse_args(argv)
     wl, spec = read_nist(a.data)
-    alb = ss.reflectance_to_acescg(wl, spec)
-    f = ss.fit(alb)
+    f, detail = ss.fit_spectral(wl, spec)
+    alb = detail["albedo"]
     order = np.argsort(f.melanin)
     rep = {
         "source": "NIST Reference Data Set of Human Skin Reflectance, doi:10.18434/M38597 (public domain)",
         "people": int(len(alb)),
         "model": "albedo = base * exp(-(melanin * sigma_m + blood * sigma_b)), linear ACEScg, D65",
         "base": f.base.round(5).tolist(), "sigma_m": f.sigma_m.round(5).tolist(),
-        "sigma_b": f.sigma_b.round(5).tolist(),
+        "sigma_b": f.sigma_b.round(5).tolist(), "sigma_deoxy": np.round(detail["sigma_deoxy"], 5).tolist(),
         "rms_log": round(f.rms_log, 5), "worst_rel": round(f.worst_rel, 4),
+        "spectral_rms_log": round(detail["spectral_rms_log"], 5),
+        "method": "fit_spectral: melanin lambda^-3.33 (Jacques 1998), haemoglobin at 75% saturation (Prahl 1999)",
         "melanin_range": [round(float(f.melanin.min()), 3), round(float(f.melanin.max()), 3)],
         "blood_range": [round(float(f.blood.min()), 3), round(float(f.blood.max()), 3)],
         # a few measured people across the range, as test anchors (albedo, fitted m, b)
@@ -54,8 +56,8 @@ def main(argv=None):
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     with open(a.out, "w") as fh:
         json.dump(rep, fh, indent=1)
-    print(json.dumps({k: rep[k] for k in ("people", "base", "sigma_m", "sigma_b", "rms_log", "worst_rel",
-                                          "melanin_range", "blood_range")}))
+    print(json.dumps({k: rep[k] for k in ("people", "base", "sigma_m", "sigma_b", "sigma_deoxy", "rms_log", "worst_rel",
+                                          "spectral_rms_log", "melanin_range", "blood_range")}))
 
 
 if __name__ == "__main__":

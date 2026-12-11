@@ -86,3 +86,21 @@ def test_skin_albedo_behaves_like_skin():
     # vectorised over a texture
     img = ts.skin_albedo(np.full((4, 4), 0.3), np.full((4, 4), 0.5))
     assert img.shape == (4, 4, 3)
+
+
+def test_skin_fit_file_is_validated(tmp_path, monkeypatch):
+    import json
+    saved = (ts.MELANIN_SIGMA, ts.BLOOD_SIGMA, ts.DEOXY_SIGMA, ts.BASE_ALBEDO, ts.SKIN_SOURCE)
+    try:
+        good = tmp_path / "fit.json"
+        good.write_text(json.dumps(dict(sigma_m=[1, 2, 3], sigma_b=[0.1, 0.5, 0.3], sigma_deoxy=[0.2, 0.4, 0.3],
+                                        base=[0.6, 0.5, 0.4], source="test data")))
+        assert ts._load_skin_fit(good) and ts.SKIN_SOURCE == "test data"
+        np.testing.assert_allclose(ts.skin_albedo(0, 0), (0.6, 0.5, 0.4))
+        bad = tmp_path / "bad.json"
+        bad.write_text(json.dumps(dict(sigma_m=[1, 2, 3], sigma_b=[-0.1, 0.5, 0.3], sigma_deoxy=[0, 0, 0],
+                                       base=[0.6, 0.5, 0.4])))
+        assert not ts._load_skin_fit(bad)          # blood that brightens skin is refused
+        assert not ts._load_skin_fit(tmp_path / "missing.json")
+    finally:
+        ts.MELANIN_SIGMA, ts.BLOOD_SIGMA, ts.DEOXY_SIGMA, ts.BASE_ALBEDO, ts.SKIN_SOURCE = saved
