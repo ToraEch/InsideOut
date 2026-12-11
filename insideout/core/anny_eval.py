@@ -11,6 +11,7 @@ and local changes use separate ``incr``/``decr`` shapes.
 from __future__ import annotations
 
 import json
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -66,9 +67,12 @@ class AnnyBase:
             raise FileNotFoundError(
                 f"{path} is missing. Run tools/bake_anny_base.py (see docs/ANNY_BASE.md)."
             )
-        with np.load(path) as z:
-            arrays = {k: z[k] for k in z.files}
-        meta = json.loads(arrays.pop("meta").tobytes().decode())
+        try:
+            with np.load(path) as z:
+                arrays = {k: z[k] for k in z.files}
+            meta = json.loads(arrays.pop("meta").tobytes().decode())
+        except (zipfile.BadZipFile, KeyError, ValueError, EOFError) as e:
+            raise ValueError(f"{path} is damaged ({e}). Bake it again with tools/bake_anny_base.py.") from None
         return cls(meta=meta, arrays=arrays)
 
     # ---- labels --------------------------------------------------------

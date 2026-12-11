@@ -30,3 +30,10 @@ insideout/data/*.npz
 renders/
 textures/
 out/
+
+# test output
+.coverage
+.coverage.*
+htmlcov/
+.hypothesis/
+shots/

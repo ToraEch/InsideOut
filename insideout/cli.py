@@ -24,11 +24,19 @@ def _rebuild(args):
         bpy.context.scene.collection.children.link(coll)
     recipe = rig.insideout_groom
     if args.recipe:
-        data = json.loads(open(args.recipe, encoding="utf-8").read())
-        for k, v in data.items():
-            if k == "parts":
-                v = {p.upper() for p in v}
-            setattr(recipe, k, v)
+        try:
+            with open(args.recipe, encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                raise ValueError("expected a JSON object")
+            for k, v in data.items():
+                if k == "parts":
+                    v = {p.upper() for p in v}
+                if not hasattr(recipe, k) or k.startswith("_"):
+                    raise ValueError(f"unknown field {k!r}")
+                setattr(recipe, k, v)
+        except (OSError, ValueError, TypeError, AttributeError) as e:
+            raise SystemExit(f"bad groom recipe {args.recipe}: {e}") from None
     t = time.perf_counter()
     rep = film.rebuild_lookdev(rig, recipe, groom=not args.no_groom)
     rep["seconds"] = round(time.perf_counter() - t, 2)
@@ -44,7 +52,11 @@ def _new(args):
     from .ui.ops import _set_values
     rig = builder.create_character(bpy.context, args.name)
     if args.preset:
-        _set_values(rig, presets.load(args.preset))
+        try:
+            values = presets.load(args.preset)
+        except (OSError, ValueError) as e:
+            raise SystemExit(f"bad body preset {args.preset}: {e}") from None
+        _set_values(rig, values)
     c = rig.insideout
     rep = {"name": rig.name, "height_cm": round(c.height_cm, 1), "mass_kg": round(c.mass_kg, 1)}
     print("INSIDEOUT", json.dumps(rep))

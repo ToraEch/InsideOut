@@ -20,6 +20,7 @@ def _values(char):
 
 def _set_values(rig, values):
     char = rig.insideout
+    values = _mirror_values(char, values)
     char.mute_updates = True
     try:
         for k, v in values.items():
@@ -33,6 +34,36 @@ def _set_values(rig, values):
     finally:
         char.mute_updates = False
     builder.apply_shape(rig, refit_rig=True)
+
+
+def _partner(name):
+    if name.startswith("l-"):
+        return "r-" + name[2:]
+    if name.startswith("r-"):
+        return "l-" + name[2:]
+    return None
+
+
+def _mirror_values(char, values):
+    """With symmetry on, a left/right pair moves together: both sides get the value,
+    and a lock on either side keeps both still."""
+    if not char.symmetric:
+        return values
+    out = {}
+    for k, v in values.items():
+        other = _partner(k)
+        if other is None:
+            out[k] = v
+            continue
+        a, b = char.params.get(k), char.params.get(other)
+        if (a is not None and a.locked) or (b is not None and b.locked):
+            continue
+        if k.startswith("r-") and other in values:
+            continue  # the left side's value wins
+        out[k] = v
+        if b is not None:
+            out[other] = v
+    return out
 
 
 def _group_keys(char, tab, group):

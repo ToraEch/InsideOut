@@ -1,0 +1,125 @@
+name: Nightly stress
+
+# Same schedule as Orrun FX's UI stress run, and on every push to main.
+on:
+  schedule:
+    - cron: "17 9 * * *"
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: Monkey sessions
+        default: "30"
+      steps:
+        description: Actions per session
+        default: "300"
+
+env:
+  ANNY_VERSION: "0.6.2"
+  BPY_VERSION: "5.3.1"
+
+jobs:
+  bake:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: insideout/data/anny_base.npz
+          key: anny-base-${{ env.ANNY_VERSION }}-${{ hashFiles('tools/bake_anny_base.py') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install "anny==${ANNY_VERSION}"
+          python tools/bake_anny_base.py --out insideout/data/anny_base.npz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anny-base
+          path: insideout/data/anny_base.npz
+          retention-days: 2
+
+  monkey:
+    name: Monkey sessions (${{ matrix.shard }}/3)
+    needs: bake
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: anny-base
+          path: insideout/data
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libxkbcommon0 libsm6
+          pip install "bpy==${BPY_VERSION}" pytest
+      - name: Seeded sessions
+        env:
+          INSIDEOUT_STRESS_STEPS: ${{ inputs.steps || '300' }}
+        run: |
+          n=${{ inputs.seeds || '30' }}
+          seeds=$(python -c "print(','.join(str(s) for s in range(100 + ${{ matrix.shard }}, 100 + $n, 3)))")
+          INSIDEOUT_STRESS_SEEDS="$seeds," python -m pytest -q tests/blender/test_monkey.py -k session
+
+  extreme:
+    name: Soak, big crowds, deep property runs
+    needs: bake
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      INSIDEOUT_SOAK_MINUTES: "20"
+      INSIDEOUT_HYPOTHESIS_EXAMPLES: "2000"
+      INSIDEOUT_BUDGET_SCALE: "3"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: anny-base
+          path: insideout/data
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libxkbcommon0 libsm6
+          pip install "bpy==${BPY_VERSION}" numpy pytest hypothesis
+      - run: python -m pytest -q --nightly tests --durations=15
+
+  gui:
+    name: Real Blender UI under a virtual display
+    needs: bake
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: anny-base
+          path: insideout/data
+      - uses: ./.github/actions/blender
+        id: blender
+      - name: UI check, three runs in a row (catches flaky redraws)
+        run: |
+          for i in 1 2 3; do
+            xvfb-run -a -s "-screen 0 1920x1080x24" \
+              "${{ steps.blender.outputs.exe }}" --factory-startup --python tools/ui_screenshots.py -- shots --check 2>&1 | tee gui.log
+            grep -q "INSIDEOUT CHECK PASSED" gui.log
+          done
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-ui-screenshots
+          path: shots/*.png
+          retention-days: 7

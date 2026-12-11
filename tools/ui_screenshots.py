@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Open Blender's UI with InsideOut and save screenshots of the Character workspace.
 
-    blender --factory-startup --python tools/ui_screenshots.py -- <out_dir>
+    blender --factory-startup --python tools/ui_screenshots.py -- <out_dir> [--check]
 
-Needs a desktop session (it opens a real window), then quits by itself."""
+Needs a desktop session (it opens a real window), then quits by itself. CI runs it
+under a virtual display (xvfb) with ``--check``: then any Python error while
+drawing, a failed step, a wrong workspace name, a blank screenshot or two
+identical screenshots makes Blender exit with code 1."""
 import os
 import sys
 
@@ -14,8 +17,32 @@ import bpy  # noqa: E402
 
 import insideout  # noqa: E402
 
-OUT = sys.argv[sys.argv.index("--") + 1] if "--" in sys.argv else os.path.join(ROOT, "screenshots")
+ARGS = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+CHECK = "--check" in ARGS
+ARGS = [a for a in ARGS if a != "--check"]
+OUT = ARGS[0] if ARGS else os.path.join(ROOT, "screenshots")
 os.makedirs(OUT, exist_ok=True)
+FAILURES = []
+SHOTS = []
+
+
+class _Tee:
+    """Blender prints errors raised inside panel draw() to stderr; catch them."""
+
+    def __init__(self, stream):
+        self.stream = stream
+
+    def write(self, text):
+        if "Traceback" in text or "Error" in text:
+            FAILURES.append("stderr: " + text.strip()[:300])
+        return self.stream.write(text)
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+
+if CHECK:
+    sys.stderr = _Tee(sys.stderr)
 insideout.register()
 
 STEPS = []
@@ -55,7 +82,10 @@ def _shot(name):
     w = _win()
     with bpy.context.temp_override(window=w, screen=w.screen):
         bpy.ops.screen.screenshot(filepath=os.path.join(OUT, name + ".png"))
+    SHOTS.append(os.path.join(OUT, name + ".png"))
     print("INSIDEOUT screenshot", name, "workspace=" + w.workspace.name)
+    if CHECK and w.workspace.name != "Character":
+        FAILURES.append(f"{name}: workspace is {w.workspace.name!r}, not 'Character'")
 
 
 def _rig():
@@ -173,7 +203,58 @@ def shot_skin():
 
 
 @step
+def every_tab_and_operator():
+    """Draw every tab with and without a search, and run each sidebar operator from the UI context."""
+    from insideout.core import catalogue
+    rig = _rig()
+    for tab in catalogue.TAB_IDS:
+        for search in ("", "a", "zzzz"):
+            rig.insideout.tab = tab
+            rig.insideout.search = search
+            _redraw()
+    rig.insideout.search = ""
+    rig.insideout.tab = "BODY"
+    with _override():
+        for op, kw in ((bpy.ops.insideout.randomise, {}), (bpy.ops.insideout.reset, {"all_tabs": True}),
+                       (bpy.ops.insideout.refit_rig, {})):
+            if op(**kw) != {'FINISHED'}:
+                FAILURES.append(f"{op.idname()} did not finish")
+        for pose in ("T_POSE", "ARMS_UP", "ELBOWS", "SQUAT", "TWIST", "REST"):
+            bpy.ops.insideout.pose_test(pose=pose)
+            _redraw()
+
+
+def _verify():
+    import hashlib
+    import struct
+    if len(SHOTS) != 6:
+        FAILURES.append(f"expected 6 screenshots, got {len(SHOTS)}")
+    digests = {}
+    for p in SHOTS:
+        data = open(p, "rb").read() if os.path.exists(p) else b""
+        if len(data) < 20000:
+            FAILURES.append(f"{os.path.basename(p)} is missing or blank ({len(data)} bytes)")
+            continue
+        w, h = struct.unpack(">II", data[16:24])
+        if w < 800 or h < 500:
+            FAILURES.append(f"{os.path.basename(p)} is only {w}x{h}")
+        digests.setdefault(hashlib.md5(data).hexdigest(), []).append(os.path.basename(p))
+    for names in digests.values():
+        if len(names) > 1:
+            FAILURES.append("identical screenshots: " + ", ".join(names))
+    if "Character" not in bpy.data.workspaces:
+        FAILURES.append("no 'Character' workspace")
+
+
+@step
 def done():
+    if CHECK:
+        _verify()
+        for f in FAILURES:
+            print("INSIDEOUT FAIL", f)
+        print("INSIDEOUT CHECK", "FAILED" if FAILURES else "PASSED", len(FAILURES))
+        sys.stdout.flush()
+        os._exit(1 if FAILURES else 0)
     bpy.ops.wm.quit_blender()
 
 
@@ -187,6 +268,7 @@ def _tick():
         import traceback
         traceback.print_exc()
         print("INSIDEOUT step failed", fn.__name__, e)
+        FAILURES.append(f"step {fn.__name__}: {e!r}")
     return 1.0
 
 

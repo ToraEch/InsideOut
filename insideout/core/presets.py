@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import random
 from pathlib import Path
 
@@ -15,10 +16,24 @@ def to_json(values: dict[str, float], name: str = "") -> str:
 
 
 def from_json(text: str) -> dict[str, float]:
-    data = json.loads(text)
-    if data.get("format") != FORMAT:
-        raise ValueError(f"not an InsideOut body preset (format {data.get('format')!r})")
-    return {str(k): float(v) for k, v in data["values"].items()}
+    """Parse a preset. Anything that is not a well-formed preset raises ValueError,
+    so a broken file is reported to the artist and never half-applied."""
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, RecursionError) as e:
+        raise ValueError(f"not valid JSON: {e}") from None
+    if not isinstance(data, dict) or data.get("format") != FORMAT:
+        got = data.get("format") if isinstance(data, dict) else type(data).__name__
+        raise ValueError(f"not an InsideOut body preset (format {got!r})")
+    values = data.get("values")
+    if not isinstance(values, dict):
+        raise ValueError("preset has no 'values' table")
+    out = {}
+    for k, v in values.items():
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+            raise ValueError(f"preset value for {k!r} is not a finite number: {v!r}")
+        out[str(k)] = float(v)
+    return out
 
 
 def save(path: str | Path, values: dict[str, float], name: str = "") -> None:
@@ -26,7 +41,11 @@ def save(path: str | Path, values: dict[str, float], name: str = "") -> None:
 
 
 def load(path: str | Path) -> dict[str, float]:
-    return from_json(Path(path).read_text(encoding="utf-8"))
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except UnicodeDecodeError as e:
+        raise ValueError(f"preset is not UTF-8 text: {e}") from None
+    return from_json(text)
 
 
 def randomise(values: dict[str, float], kinds: dict[str, str], amount: float, seed: int,
