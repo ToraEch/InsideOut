@@ -177,3 +177,45 @@ def _small_job(init):
     def wrapped(self, rig, tile, names, size, folder):
         return init(self, rig, tile, names, SIZE, folder)
     return wrapped
+
+
+def test_turntable_frames_the_head(tmp_path):
+    from insideout.wrap import turntable
+    rig = _char()
+    cam, center, dist = turntable.setup(rig, "head", "studio", size=64, samples=1)
+    assert 0.2 < dist < 1.5
+    assert len([o for o in bpy.data.collections[turntable.COLLECTION].objects if o.type == 'LIGHT']) == 3
+    turntable.place_camera(cam, center, dist, 90)
+    assert cam.location.x > center.x  # 90 degrees = the character's left
+    # set up again: the old rig is replaced, not duplicated
+    turntable.setup(rig, "hands", "back", size=64, samples=1)
+    assert len(bpy.data.collections[turntable.COLLECTION].objects) == 3
+    bpy.context.scene.render.engine = 'BLENDER_EEVEE' if 'BLENDER_EEVEE' in {
+        e.identifier for e in bpy.types.RenderSettings.bl_rna.properties["engine"].enum_items} else 'CYCLES'
+    paths = turntable.render(rig, str(tmp_path), frames=2, size=32, samples=1, region="head")
+    assert len(paths) == 2 and all(os.path.exists(p) for p in paths)
+    with pytest.raises(ValueError):
+        turntable.render(rig, str(tmp_path), frames=0)
+
+
+def test_cli_paint_views_bake_only(tmp_path, monkeypatch):
+    from insideout import cli
+    rig = _char()
+    g, s = _settings(tmp_path)
+    job = wvp.Job(rig, 1001, wvp.VIEW_SETS["4"], 96, wvp.job_folder(g, rig, "1001", 0))
+    job.write_guides()
+    nb = FakeNb(job)
+    wvp.run_views(nb, job, "hand", "", "", 0)
+    for f in os.listdir(job.folder):  # hand-painted: no model sidecar
+        if f.endswith(".json"):
+            os.remove(os.path.join(job.folder, f))
+    monkeypatch.setattr(wvp.Job, "__init__", _small_job(wvp.Job.__init__))
+    from insideout.wrap import film
+    monkeypatch.setattr(film, "workflow_items", lambda: [("sdxl_union_ipadapter", "", "", 'NONE', 0)])
+    with pytest.raises(SystemExit):
+        cli.main(["paint-views", "--rig", "Nope", "--dir", str(tmp_path)])
+    rep = cli.main(["paint-views", "--rig", rig.name, "--dir", str(tmp_path), "--views", "4", "--res", "1024",
+                    "--bake-only"])
+    assert rep["result"] == ["FINISHED"] and "Baked 4 views" in rep["status"]
+    la = [la for la in textures.stack(rig).layers if la.kind == "AI_PAINT"]
+    assert la and la[0].shipping  # hand-painted views ship
