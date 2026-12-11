@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Headless entry points (run through ``tools/io_headless.py``).
+
+    blender -b char.blend --python tools/io_headless.py -- rebuild-lookdev --rig HeroA --out out.blend
+    blender -b --python tools/io_headless.py -- new-character --name Test --preset body.json --out test.blend
+"""
+
+import argparse
+import json
+import sys
+import time
+
+import bpy
+
+
+def _rebuild(args):
+    from .wrap import film
+    rig = bpy.data.objects.get(args.rig)
+    if rig is None:
+        raise SystemExit(f"no object named {args.rig!r}")
+    # same as the original build: link the character's collection if it is not in the scene
+    coll = bpy.data.collections.get(args.rig)
+    if coll is not None and coll.name not in bpy.context.scene.collection.children:
+        bpy.context.scene.collection.children.link(coll)
+    recipe = rig.insideout_groom
+    if args.recipe:
+        data = json.loads(open(args.recipe, encoding="utf-8").read())
+        for k, v in data.items():
+            if k == "parts":
+                v = {p.upper() for p in v}
+            setattr(recipe, k, v)
+    t = time.perf_counter()
+    rep = film.rebuild_lookdev(rig, recipe, groom=not args.no_groom)
+    rep["seconds"] = round(time.perf_counter() - t, 2)
+    print("INSIDEOUT", json.dumps(rep, default=str))
+    if args.out:
+        bpy.ops.wm.save_as_mainfile(filepath=args.out, compress=True, relative_remap=True)
+    return rep
+
+
+def _new(args):
+    from .base import builder
+    from .core import presets
+    from .ui.ops import _set_values
+    rig = builder.create_character(bpy.context, args.name)
+    if args.preset:
+        _set_values(rig, presets.load(args.preset))
+    c = rig.insideout
+    rep = {"name": rig.name, "height_cm": round(c.height_cm, 1), "mass_kg": round(c.mass_kg, 1)}
+    print("INSIDEOUT", json.dumps(rep))
+    if args.out:
+        bpy.ops.wm.save_as_mainfile(filepath=args.out)
+    return rep
+
+
+def main(argv=None):
+    if argv is None:
+        argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+    ap = argparse.ArgumentParser(prog="insideout")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("rebuild-lookdev", help="rebuild a CC4 character's whole lookdev")
+    r.add_argument("--rig", required=True)
+    r.add_argument("--out", default="")
+    r.add_argument("--recipe", default="", help="JSON groom recipe (cards, brows, per_cm, boost, parts...)")
+    r.add_argument("--no-groom", action="store_true")
+    r.set_defaults(fn=_rebuild)
+    n = sub.add_parser("new-character", help="create a character on the base body")
+    n.add_argument("--name", default="Character")
+    n.add_argument("--preset", default="")
+    n.add_argument("--out", default="")
+    n.set_defaults(fn=_new)
+    args = ap.parse_args(argv)
+    return args.fn(args)

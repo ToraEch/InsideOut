@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+.venv/
+dist/
+
+# Baked base data (built by tools/bake_anny_base.py; ~50 MB; shipped in the extension zip)
+insideout/data/*.npz
+
+# Film assets never go in this public repo
+*.blend
+*.blend1
+*.blend@
+*.exr
+*.tif
+*.tiff
+*.tga
+*.hdr
+*.fbx
+*.abc
+*.usd
+*.usda
+*.usdc
+*.usdz
+*.mp4
+*.mov
+renders/
+textures/
+out/
