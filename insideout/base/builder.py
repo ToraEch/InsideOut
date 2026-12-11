@@ -30,6 +30,29 @@ def base() -> AnnyBase:
     return _BASE
 
 
+UDIM_UV = "UDIM"
+_UDIM = None
+
+
+def udim_layout():
+    """(packed UVs per UV index, island regions), computed once from the base mesh."""
+    global _UDIM
+    if _UDIM is None:
+        from ..core import udim
+        b = base()
+        bones, weights = b.skin()
+        vb = bones[np.arange(len(bones)), weights.argmax(1)]
+        packed, _ids, regions = udim.layout(b.faces(), b.arrays["uv"], b.arrays["face_uv"], vb, b.bone_labels)
+        _UDIM = (packed, regions)
+    return _UDIM
+
+
+def udim_face_uvs() -> np.ndarray:
+    """Face-corner UDIM UVs in the same order as ``AnnyBase.face_uvs``."""
+    packed, _ = udim_layout()
+    return packed.uv[base().arrays["face_uv"]].reshape(-1, 2)
+
+
 def base_available() -> bool:
     try:
         base()
@@ -121,8 +144,12 @@ def _build_mesh(name: str, verts: np.ndarray) -> bpy.types.Mesh:
     if hasattr(me.polygons, "foreach_set") and "loop_total" in me.polygons[0].bl_rna.properties and \
             not me.polygons[0].bl_rna.properties["loop_total"].is_readonly:
         me.polygons.foreach_set("loop_total", np.full(nf, 4, dtype=np.int32))
-    uv = me.uv_layers.new(name="UVMap")
+    uv = me.uv_layers.new(name="UVMap")  # the MakeHuman atlas, kept for MPFB-style assets
     uv.data.foreach_set("uv", b.face_uvs().astype(np.float32).ravel())
+    ud = me.uv_layers.new(name=UDIM_UV)  # film layout: head, body, hands, feet on their own tiles
+    ud.data.foreach_set("uv", udim_face_uvs().astype(np.float32).ravel())
+    me.uv_layers.active = ud
+    ud.active_render = True
     me.polygons.foreach_set("use_smooth", np.ones(nf, dtype=bool))
     me.update(calc_edges=True)
     me.validate(clean_customdata=False)
