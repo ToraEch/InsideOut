@@ -113,6 +113,7 @@ class IO_PT_character(bpy.types.Panel):
         sub.alignment = 'RIGHT'
         sub.operator("insideout.preset_load", text="", icon='FILEBROWSER')
         sub.operator("insideout.preset_save", text="", icon='FILE_TICK')
+        sub.operator("insideout.package_publish", text="", icon='EXPORT')
         sub.operator("insideout.floating_editor", text="", icon='WINDOW')
         sub.operator("insideout.character_add", text="", icon='ADD')
         # readout strip: real units
@@ -221,6 +222,12 @@ class IO_PT_rig(_TabPanel, bpy.types.Panel):
                 op = grid.operator("insideout.pose_test", text=label, icon=icon,
                                    depress=rig.insideout.pose_test == pid)
                 op.pose = pid
+        header, body = layout.panel("io_rig_publish", default_closed=False)
+        header.label(text="Publish", icon='EXPORT')
+        if body:
+            wrap(body, context, "One USD package per version: geometry, skeleton and weights, looks and groom, "
+                 "with a collision body for Orrun FX.")
+            body.operator("insideout.package_publish", icon='EXPORT')
         header, body = layout.panel("io_rig_display", default_closed=True)
         header.label(text="Display", icon='HIDE_OFF')
         if body:
@@ -262,6 +269,7 @@ class IO_PT_skin(bpy.types.Panel):
         row = layout.row()
         row.scale_y = 1.6
         row.operator("insideout.lookdev_rebuild", icon='SHADING_RENDERED')
+        layout.operator("insideout.package_publish", icon='EXPORT')
         header, body = layout.panel("io_ld_parts", default_closed=True)
         header.label(text="Parts", icon='MODIFIER')
         if body:

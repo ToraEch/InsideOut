@@ -31,6 +31,9 @@ class InsideOutPreferences(bpy.types.AddonPreferences):
     auto_frame: bpy.props.BoolProperty(
         name="Frame view on tab change", default=True,
         description="Face tab frames the head, other tabs the whole body")
+    package_dir: bpy.props.StringProperty(
+        name="USD packages folder", subtype='DIR_PATH', default="",
+        description="Where character packages are published. Empty = a 'usd' folder next to the .blend file")
     rig_refit_delay: bpy.props.FloatProperty(
         name="Rig refit delay", default=0.6, min=0.1, max=5.0, unit='TIME_ABSOLUTE',
         description="Seconds after the last slider change before the skeleton is refitted")
@@ -42,6 +45,9 @@ class InsideOutPreferences(bpy.types.AddonPreferences):
         col.prop(self, "film_tools_dir")
         col.prop(self, "nb_gen_dir")
         col.prop(self, "comfy_url")
+        col.separator()
+        col.label(text="Publishing", icon='EXPORT')
+        col.prop(self, "package_dir")
         col.separator()
         col.label(text="Editing", icon='MODIFIER')
         col.prop(self, "live_update")
