@@ -17,6 +17,7 @@ on:
 
 env:
   ANNY_VERSION: "0.6.2"
+  ICT_COMMIT: "da5f95a607f5e6b37755b38d3385d7f2853732e5"
   BPY_VERSION: "5.3.1"
 
 jobs:
@@ -38,10 +39,23 @@ jobs:
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install "anny==${ANNY_VERSION}"
           python tools/bake_anny_base.py --out insideout/data/anny_base.npz
+      - id: ict-cache
+        uses: actions/cache@v4
+        with:
+          path: insideout/data/ict_face.npz
+          key: ict-face-${{ env.ICT_COMMIT }}-${{ hashFiles('tools/bake_ict_face.py') }}
+      - if: steps.ict-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone -q https://github.com/USC-ICT/ICT-FaceKit "${{ runner.temp }}/ict"
+          git -C "${{ runner.temp }}/ict" checkout -q "${ICT_COMMIT}"
+          pip install numpy
+          python tools/bake_ict_face.py "${{ runner.temp }}/ict" --out insideout/data/ict_face.npz
       - uses: actions/upload-artifact@v4
         with:
           name: anny-base
-          path: insideout/data/anny_base.npz
+          path: |
+            insideout/data/anny_base.npz
+            insideout/data/ict_face.npz
           retention-days: 2
 
   monkey:

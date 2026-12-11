@@ -200,7 +200,43 @@ class IO_PT_sliders(_TabPanel, bpy.types.Panel):
                 _draw_groups(self.layout, context, rig, tab)
             _draw_planned(self.layout, tab, context)
             return
+        if tab == "FACE" and not rig.insideout.search:
+            _draw_face_shapes(self.layout, context, rig)
         _draw_groups(self.layout, context, rig, tab)
+
+
+FACE_GROUPS = (("Brows", "brow"), ("Eyes", "eye"), ("Cheeks and nose", ("cheek", "nose")),
+               ("Jaw", "jaw"), ("Mouth", "mouth"))
+
+
+def _draw_face_shapes(layout, context, rig):
+    from ..wrap import face
+    names = face.shape_names(rig)
+    header, body = layout.panel("io_face_shapes", default_closed=not names)
+    header.label(text=f"Expressions ({len(names)})" if names else "Expressions", icon='MONKEY')
+    if not body:
+        return
+    row = body.row(align=True)
+    row.scale_y = 1.3
+    row.operator("insideout.face_build", icon='SHAPEKEY_DATA',
+                 text="Rebuild Face Shapes" if names else "Build Face Shapes")
+    if not names:
+        wrap(body, context, "Fits the ICT face onto this head: 53 ARKit expressions, eyes, teeth and tongue. "
+             "Audio2Face and face capture drive these names.")
+        return
+    row.operator("insideout.face_reset", text="", icon='LOOP_BACK')
+    keys = rig.insideout.body.data.shape_keys.key_blocks
+    for label, prefix in FACE_GROUPS:
+        pre = prefix if isinstance(prefix, tuple) else (prefix,)
+        group = [n for n in names if n.startswith(pre)]
+        if not group:
+            continue
+        h, b = body.panel(f"io_face_{label}", default_closed=True)
+        h.label(text=label)
+        if b:
+            col = b.column(align=True)
+            for n in group:
+                col.prop(keys[n], "value", text=n, slider=True)
 
 
 class IO_PT_rig(_TabPanel, bpy.types.Panel):

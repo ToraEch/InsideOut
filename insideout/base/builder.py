@@ -275,6 +275,19 @@ def apply_shape(rig, refit_rig: bool = True) -> float:
     me = body.data
     if len(me.vertices) != len(v):
         raise RuntimeError("body mesh topology changed; cannot reshape")
+    keys = me.shape_keys
+    if keys is not None and len(keys.key_blocks) > 1:
+        # face shapes stay relative: every key keeps its offset from the old basis
+        basis = keys.key_blocks[0]
+        n = len(v)
+        old = np.empty(n * 3, np.float32)
+        basis.data.foreach_get("co", old)
+        new = v.astype(np.float32).ravel()
+        buf = np.empty(n * 3, np.float32)
+        for kb in keys.key_blocks[1:]:
+            kb.data.foreach_get("co", buf)
+            kb.data.foreach_set("co", new + (buf - old))
+        basis.data.foreach_set("co", new)
     me.vertices.foreach_set("co", v.astype(np.float32).ravel())
     me.update()
     update_readout(rig, v)

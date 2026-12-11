@@ -16,7 +16,8 @@ def test_panels_registered():
 def test_operators_registered():
     for op in ("character_add", "reset", "randomise", "refit_rig", "pose_test", "preset_save", "preset_load",
                "floating_editor", "workspace_open", "lookdev_rebuild", "lookdev_apply", "groom_build",
-               "texture_pass", "gen_texture", "gen_refresh", "viewpaint", "viewpaint_bake", "viewpaint_guides"):
+               "texture_pass", "gen_texture", "gen_refresh", "viewpaint", "viewpaint_bake", "viewpaint_guides",
+               "face_build", "face_reset"):
         assert hasattr(bpy.ops.insideout, op), op
 
 
