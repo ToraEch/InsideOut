@@ -28,7 +28,8 @@ OK_ERRORS = ("poll() failed", "context is incorrect")
 def _seeds(default):
     env = os.environ.get("INSIDEOUT_STRESS_SEEDS")
     if env:
-        return [int(s) for s in env.split(",")] if "," in env else list(range(int(env)))
+        # "30" means seeds 0..29; "4,9,37" (or "37,") is a list
+        return [int(s) for s in env.split(",") if s.strip()] if "," in env else list(range(int(env)))
     return default
 
 
