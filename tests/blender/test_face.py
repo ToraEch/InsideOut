@@ -38,6 +38,8 @@ def test_build_face_shapes(ict):
     assert rep["shapes"] == 53 and rep["residual_mm"] < 1.0
     body = rig.insideout.body
     names = face.shape_names(rig)
+    keys = body.data.shape_keys.key_blocks
+    assert all(keys[n].value == 0.0 for n in names)     # a fresh face is neutral
     assert "jawOpen" in names and "eyeBlinkLeft" in names and "mouthSmileRight" in names
     basis = _key_co(body, "Basis")
     d = _key_co(body, "jawOpen") - basis
@@ -53,15 +55,16 @@ def test_build_face_shapes(ict):
     assert basis[i, 0] > 0.01 and bl.max() > 0.004
     # face parts: eyes, teeth, tongue, lashes, driven by the body's keys
     parts = bpy.data.objects[rig.name + face.PARTS_SUFFIX]
-    assert len(parts.data.materials) == len(face.PART_SET)
+    assert len(parts.data.materials) == len(face.PART_SET) + 1    # + the clear cornea
     assert face.EYE_UV in parts.data.uv_layers
     assert bpy.data.materials["IO_Face_eyeball_l"].get("io_eye")
-    # the strip that closed the base lips is see-through, and only a strip
+    # the base mouth lining is see-through (ICT's socket shows), and only that
     slot = body.data.materials.find(face.SEAM_MATERIAL)
     assert slot >= 0
     mi = np.empty(len(body.data.polygons), np.int32)
     body.data.polygons.foreach_get("material_index", mi)
-    assert 4 <= (mi == slot).sum() < 200
+    assert 50 <= (mi == slot).sum() < 1500
+    assert parts.data.materials.find("IO_Face_cornea") >= 0
     assert {g.name for g in parts.vertex_groups} == {"head", "eye.L", "eye.R"}
     kb = parts.data.shape_keys.key_blocks["jawOpen"]
     assert kb.driver_add("value").driver.variables[0].targets[0].id == body.data.shape_keys
@@ -101,3 +104,32 @@ def test_operator_and_missing_data(monkeypatch):
     with pytest.raises(RuntimeError):
         bpy.ops.insideout.face_build()
     assert face.shape_names(bpy.context.view_layer.objects.active)
+
+
+def test_gaze_turns_the_eyeballs(ict):
+    from mathutils import Vector
+    from insideout.wrap import face
+    rig = _char()
+    rep = face.build(rig, ict)
+    assert rep["gaze_drivers"] == 2
+    keys = rig.insideout.body.data.shape_keys.key_blocks
+
+    def gaze(bone):
+        bpy.context.view_layer.update()
+        ev = rig.evaluated_get(bpy.context.evaluated_depsgraph_get())
+        pb = ev.pose.bones[bone]
+        fc = rig.animation_data.drivers.find(f'pose.bones["{bone}"].rotation_axis_angle', index=0)
+        assert fc.driver.is_simple_expression          # runs without Python auto-run
+        rest = pb.bone.matrix_local.to_3x3()
+        rot = rest @ pb.matrix_basis.to_3x3() @ rest.inverted()     # the head stays at rest here
+        return rot @ Vector((0.0, -1.0, 0.0))
+
+    assert gaze("eye.L").x == pytest.approx(0.0, abs=1e-6)
+    keys["eyeLookOutLeft"].value = 1.0
+    assert gaze("eye.L").x > 0.4                       # the character's left eye looks to its left (+X)
+    keys["eyeLookOutLeft"].value = 0.0
+    keys["eyeLookInRight"].value = 1.0
+    assert gaze("eye.R").x > 0.4                       # the right eye looks in, also toward +X
+    keys["eyeLookInRight"].value = 0.0
+    keys["eyeLookUpLeft"].value = 1.0
+    assert gaze("eye.L").z > 0.3

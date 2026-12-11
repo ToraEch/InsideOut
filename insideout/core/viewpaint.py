@@ -365,7 +365,9 @@ def delight_view(img: np.ndarray, g: Guides, strength: float = 1.0) -> np.ndarra
         coef, *_ = np.linalg.lstsq(A[keep], lum[keep], rcond=None)
     shade = A @ coef
     target = shade.mean()
-    gain = target / np.maximum(shade, 0.05 * max(target, 1e-6))
+    # clamped: deep creases and nostrils would otherwise be lifted into noise, and bright
+    # foreheads pushed past white (which reads as cyan once divided by a warm skin mean)
+    gain = np.clip(target / np.maximum(shade, 1e-6), 0.4, 2.5)
     gain = 1.0 + strength * (gain - 1.0)
     out = img.astype(float).copy()
     out[mask, :3] = img[mask, :3] * gain[:, None]
@@ -471,7 +473,8 @@ def srgb_to_acescg(img: np.ndarray) -> np.ndarray:
     return lin @ SRGB_TO_ACESCG.T
 
 
-def to_detail(colour: np.ndarray, mask: np.ndarray, albedo=None, limit: float = 2.0) -> np.ndarray:
+def to_detail(colour: np.ndarray, mask: np.ndarray, albedo=None, limit: float = 2.0,
+              ref_region: np.ndarray | None = None) -> np.ndarray:
     """Delit colour -> the albedo_detail multiplier.
 
     With ``albedo`` None the detail is normalised to a mean of 1 per channel, so the skin
@@ -483,7 +486,10 @@ def to_detail(colour: np.ndarray, mask: np.ndarray, albedo=None, limit: float = 
         return out
     c = colour[..., :3]
     if albedo is None:
-        ref = np.maximum(c[mask].mean(0), 1e-4)
+        # the typical skin the views saw best (cheeks, forehead) becomes 1; averaging the whole
+        # tile instead let filled-in scalp and neck tint the face and wash out the lips
+        region = mask if ref_region is None or not (ref_region & mask).any() else ref_region & mask
+        ref = np.maximum(np.median(c[region], 0), 1e-4)
     else:
         ref = np.maximum(np.asarray(albedo, float), 1e-4)
         ref = ref[mask] if ref.ndim == 3 else ref
@@ -501,19 +507,19 @@ class Bake:
 
 def bake_tile(points, faces, face_uv, uv, tile: int, res: int, painted: list[tuple[Guides, np.ndarray]],
               delight_radius: int | None = None, albedo=None) -> Bake:
-    """Painted views -> one tile of albedo_detail: project, fill, delight, normalise."""
+    """Painted views -> one tile of albedo_detail: delight each view against its normals,
+    project, fill, normalise to the best-seen skin, and fade to 1 where no view looked
+    straight. ``delight_radius`` adds a UV-space delight on top (off by default: it flattened
+    brows and lips without removing light the per-view pass had not already removed)."""
     tx = texels(points, faces, face_uv, uv, tile, res)
     painted = [(g, delight_view(img, g)) for g, img in painted]
     col, wt = project(tx, painted)
     seen = wt > 0
     filled = fill(col, seen, tx.mask)
     pad = filled.sum(-1) > 0
-    # each view was already delit against its normals; this pass only evens out what is left
-    # between views, so it is wide: a narrow one would flatten brows and lips too
-    radius = delight_radius if delight_radius is not None else max(8, res // 5)
-    lit = delight(filled, pad, radius=radius)
-    detail = to_detail(lit, pad, albedo)
+    lit = delight(filled, pad, radius=delight_radius) if delight_radius else filled
     conf = confidence(tx, painted)
+    detail = to_detail(lit, pad, albedo, ref_region=(conf > 0.9) & seen)
     detail = 1.0 + (detail - 1.0) * conf[..., None]
     cov = float(seen[tx.mask].mean()) if tx.mask.any() else 0.0
     return Bake(detail, cov, tx)

@@ -22,6 +22,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 def main(argv):
     import bpy
 
+    import insideout
+    if not hasattr(bpy.types.Object, "insideout"):
+        insideout.register()
     from insideout.core import viewpaint as vp
     from insideout.wrap import viewpaint as wvp
 
@@ -58,7 +61,8 @@ def main(argv):
     report = {}
 
     def stage(name, img, region=face):
-        report[name] = dict(fine_rel=round(fine(img, region), 5),
+        seen = region & (img[..., :3].sum(-1) > 0)       # unseen texels would count as edges
+        report[name] = dict(fine_rel=round(fine(img, seen), 5),
                             mean=np.round(img[..., :3][region].mean(0), 4).tolist())
         c = np.clip(img[crop][..., :3] / max(np.percentile(img[crop][..., :3][face[crop]], 99), 1e-6), 0, 1)
         wvp._save_png(c, os.path.join(a.out, f"stage_{len(report):02d}_{name}.png"))
@@ -81,12 +85,12 @@ def main(argv):
     filled = vp.fill(col, wt > 0, m)
     stage("filled", filled)
     pad = filled.sum(-1) > 0
-    lit = vp.delight(filled, pad, radius=max(8, a.res // 5))
-    stage("delight_uv", lit)
-    det = vp.to_detail(lit, pad, None)
-    stage("to_detail", det)
     conf = vp.confidence(tx, delit)
+    det = vp.to_detail(filled, pad, None, ref_region=(conf > 0.9) & (wt > 0))
+    stage("to_detail", det)
     stage("final", 1.0 + (det - 1.0) * conf[..., None])
+    b = vp.bake_tile(job.points, job.tris, job.corner, job.uv, a.tile, a.res, painted)
+    stage("bake_tile", b.detail)
     report["confidence_on_face"] = round(float(conf[face].mean()), 4)
     with open(os.path.join(a.out, "diagnose_bake.json"), "w") as f:
         json.dump(report, f, indent=1)

@@ -30,7 +30,6 @@ PART_LOOK = {
 EYE_UV = "IO_Eye"
 IRIS_COLOUR = (0.16, 0.24, 0.30, 1.0)   # blue-grey; set per character on the material
 SEAM_MATERIAL = "IO_MouthSeam"
-SEAM_STRETCH = 3.0   # body faces that stretch this much as the jaw opens join the lips: hidden
 PART_BONE = {"eyeball_l": "eye.L", "eyeball_r": "eye.R"}  # everything else follows "head"
 
 def head(verts):
@@ -52,10 +51,13 @@ def _basis(obj):
 
 def _set_key(obj, name, co):
     kb = obj.data.shape_keys.key_blocks.get(name) if obj.data.shape_keys else None
-    if kb is None:
+    new = kb is None
+    if new:
         kb = obj.shape_key_add(name=name, from_mix=False)
     kb.data.foreach_set("co", co.astype(np.float32).ravel())
     kb.slider_min, kb.slider_max = 0.0, 1.0
+    if new:
+        kb.value = 0.0     # Blender 5 starts a new key at 1: a fresh face must be neutral
     return kb
 
 
@@ -123,6 +125,38 @@ def _eye_material(name):
     return m
 
 
+def _shells(faces, verts, pts):
+    """Connected shells of one eyeball (vertex indices), smallest radius first."""
+    keep = np.zeros(len(pts), bool)
+    keep[verts] = True
+    fs = faces[keep[faces[:, 0]]]
+    local = -np.ones(len(pts), np.int64)
+    local[verts] = np.arange(len(verts))
+    lf = np.where(fs >= 0, local[np.maximum(fs, 0)], -1)
+    comps = [np.asarray(verts)[c] for c in ft.components(lf, len(verts))]
+    return sorted(comps, key=lambda c: np.linalg.norm(pts[c] - pts[c].mean(0), axis=1).mean())
+
+
+def _cornea_material():
+    m = bpy.data.materials.get("IO_Face_cornea")
+    if m is not None:
+        return m
+    m = bpy.data.materials.new("IO_Face_cornea")
+    m.use_nodes = True
+    bsdf = m.node_tree.nodes.get("Principled BSDF")
+    if bsdf:
+        bsdf.inputs["Base Color"].default_value = (1, 1, 1, 1)
+        bsdf.inputs["Roughness"].default_value = 0.0
+        bsdf.inputs["IOR"].default_value = 1.376          # cornea
+        bsdf.inputs["Transmission Weight"].default_value = 1.0
+    if hasattr(m, "surface_render_method"):
+        m.surface_render_method = 'DITHERED'
+    if hasattr(m, "use_raytrace_refraction"):
+        m.use_raytrace_refraction = True
+    m.diffuse_color = (1, 1, 1, 0.1)
+    return m
+
+
 def eye_uv(points, centre, radius):
     """Front projection of an eyeball: (0.5, 0.5) at the front pole (-Y), radius 0.5 at the
     equator; the back half is pushed to sclera."""
@@ -172,15 +206,25 @@ def _parts_mesh(rig, ict, fit):
         me.materials.append(_eye_material(f"IO_Face_{p}") if p.startswith("eyeball")
                             else _material(f"IO_Face_{p}", *PART_LOOK[p]))
     first = part_of[f[:, 0]]
-    me.polygons.foreach_set("material_index", np.array([mats[p] for p in first], np.int32))
-    me.polygons.foreach_set("use_smooth", np.ones(len(f), bool))
-    uvl = me.uv_layers.new(name=EYE_UV)
+    mi = np.array([mats[p] for p in first], np.int32)
+    # each ICT eyeball is two shells: the inner one carries the iris, the outer one is the
+    # clear cornea and the wet surface over it
+    cornea_slot = len(me.materials)
+    me.materials.append(_cornea_material())
     vuv = np.full((len(idx), 2), 0.95)
     for p in ("eyeball_l", "eyeball_r"):
         sl = remap[np.arange(ict.part(p).start, ict.part(p).stop)]
-        pts_p = pts[sl]
-        c = pts_p.mean(0)
-        vuv[sl] = eye_uv(pts_p, c, float(np.linalg.norm(pts_p - c, axis=1).mean()))
+        shells = _shells(f, sl, pts)
+        for k, shell in enumerate(shells):
+            c = pts[shell].mean(0)
+            vuv[shell] = eye_uv(pts[shell], c, float(np.linalg.norm(pts[shell] - c, axis=1).mean()))
+            if k == len(shells) - 1 and len(shells) > 1:
+                outer = np.zeros(len(idx), bool)
+                outer[shell] = True
+                mi[outer[f[:, 0]]] = cornea_slot
+    me.polygons.foreach_set("material_index", mi)
+    me.polygons.foreach_set("use_smooth", np.ones(len(f), bool))
+    uvl = me.uv_layers.new(name=EYE_UV)
     li = np.empty(len(me.loops), np.int32)
     me.loops.foreach_get("vertex_index", li)
     uvl.data.foreach_set("uv", vuv[li].astype(np.float32).ravel())
@@ -212,28 +256,58 @@ def _hide_base_inner(body, inner):
             bpy.ops.object.modifier_move_up(modifier=MASK_NAME)
 
 
-def lip_seam(head_verts, head_faces, jaw_delta, stretch=SEAM_STRETCH):
-    """Head faces (indices into ``head_faces``) that join the lips: they stretch many times
-    over as the jaw opens."""
+def _ray_hits(origins, direction, tri_pts, eps=1e-6):
+    """Does a ray from each origin along ``direction`` hit any triangle (Moller-Trumbore)?"""
+    a, b, c = tri_pts[:, 0], tri_pts[:, 1], tri_pts[:, 2]
+    e1, e2 = b - a, c - a
+    p = np.cross(direction, e2)
+    det = (e1 * p).sum(1)
+    ok = np.abs(det) > 1e-12
+    inv = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0)
+    hit = np.zeros(len(origins), bool)
+    for i, o in enumerate(origins):
+        t0 = o - a
+        u = (t0 * p).sum(1) * inv
+        q = np.cross(t0, e1)
+        v = (q @ direction) * inv
+        t = (q * e2).sum(1) * inv
+        hit[i] = bool((ok & (u >= 0) & (v >= 0) & (u + v <= 1) & (t > eps)).any())
+    return hit
+
+
+def mouth_interior(head_verts, head_faces, lip_z, lip_front_y, box=(0.035, 0.03, 0.006)):
+    """Head faces (indices into ``head_faces``) that line the base mouth: behind the lip line
+    and enclosed, i.e. rays from them forward, up-forward and down-forward mostly hit the head
+    again. Outer skin escapes. ICT's mouth socket, teeth and tongue take their place."""
     f = np.asarray(head_faces)
-    a = head_verts
-    b = head_verts + jaw_delta
-    k = f.shape[1]
-    worst = np.zeros(len(f))
-    for i in range(k):
-        p, q = f[:, i], f[:, (i + 1) % k]
-        q = np.where(q >= 0, q, f[:, 0])
-        ok = p >= 0
-        e0 = np.linalg.norm(a[np.maximum(p, 0)] - a[np.maximum(q, 0)], axis=1)
-        e1 = np.linalg.norm(b[np.maximum(p, 0)] - b[np.maximum(q, 0)], axis=1)
-        worst = np.maximum(worst, np.where(ok, e1 / np.maximum(e0, 1e-6), 0))
-    return np.nonzero(worst > stretch)[0]
+    hv = np.asarray(head_verts, float)
+    cen = np.array([hv[r[r >= 0]].mean(0) for r in f])
+    near = np.nonzero((np.abs(cen[:, 0]) < box[0]) & (np.abs(cen[:, 2] - lip_z) < box[1])
+                      & (cen[:, 1] > lip_front_y + box[2]) & (cen[:, 1] < lip_front_y + 0.08))[0]
+    if not len(near):
+        return near
+    tris = ft.triangles(f)
+    tp = hv[tris]
+    votes = np.zeros(len(near), int)
+    for d in ((0, -1, 0), (0, -1, 0.5), (0, -1, -0.5), (0.5, -1, 0), (-0.5, -1, 0)):
+        d = np.asarray(d, float) / np.linalg.norm(d)
+        votes += _ray_hits(cen[near], d, tp)
+    # enclosed: backwards and sideways hit too (the back of the neck escapes backwards)
+    back = np.ones(len(near), bool)
+    for d in ((0, 1, 0), (1, 0, 0), (-1, 0, 0)):
+        back &= _ray_hits(cen[near], np.asarray(d, float), tp)
+    return near[(votes >= 4) & back]
 
 
-def _hide_lip_seam(body, idx, head_faces, head_verts, jaw_delta):
-    """The base head's mouth is closed by a thin strip of faces between the lips; give it a
-    see-through material so the opened mouth shows the ICT mouth, teeth and tongue."""
-    seam = lip_seam(head_verts, head_faces, jaw_delta)
+def _hide_mouth(body, idx, head_faces, head_verts, anchors):
+    """The base head has its own mouth bag behind the lips. It cannot follow ICT's jaw (it
+    stretched into pale 'fangs'), so it gets a see-through material and ICT's mouth socket,
+    teeth and tongue show instead. The lips and their corners stay as they are."""
+    hv = np.asarray(head_verts)
+    lip_z = float(anchors["teeth"][2])
+    mid = (np.abs(hv[:, 0]) < 0.005) & (np.abs(hv[:, 2] - lip_z) < 0.02)
+    front = float(hv[mid, 1].min()) if mid.any() else float(hv[:, 1].min())
+    seam = mouth_interior(hv, head_faces, lip_z, front)
     if not len(seam):
         return 0
     me = body.data
@@ -280,6 +354,51 @@ def _drive(parts, body, name):
     var.targets[0].data_path = f'key_blocks["{name}"].value'
 
 
+GAZE_YAW = 32.0     # degrees at eyeLookIn/Out = 1 (human range is about 35 to 45)
+GAZE_PITCH = 25.0   # degrees at eyeLookUp/Down = 1
+
+
+def drive_gaze(rig, body):
+    """ICT's look shapes move only the lids; the eyeballs turn with the eye bones. Drive
+    eye.L / eye.R from the body's eyeLook keys as an axis-angle rotation, so yaw and pitch
+    stay about the armature's Z and X whatever roll the eye bones have. Positive yaw about +Z
+    turns a -Y gaze toward +X (the character's left); positive pitch about +X turns it down."""
+    keys = body.data.shape_keys
+    done = 0
+    for bone, side, out_sign in (("eye.L", "Left", 1.0), ("eye.R", "Right", -1.0)):
+        names = {k: f"eyeLook{k}{side}" for k in ("Out", "In", "Up", "Down")}
+        if bone not in rig.pose.bones or any(n not in keys.key_blocks for n in names.values()):
+            continue
+        pb = rig.pose.bones[bone]
+        pb.rotation_mode = 'AXIS_ANGLE'
+        rest = np.array(rig.data.bones[bone].matrix_local)[:3, :3]
+        zl = rest.T @ np.array([0.0, 0.0, 1.0]) * np.radians(GAZE_YAW) * out_sign
+        xl = rest.T @ np.array([1.0, 0.0, 0.0]) * np.radians(GAZE_PITCH)
+        # rotation vector in the bone's frame: c = yaw * zl + pitch * xl
+        comp = [f"((o - i) * {zl[j]:.6f} + (d - u) * {xl[j]:.6f})" for j in range(3)]
+        # zl and xl are orthogonal, so |c|^2 = yaw^2 + pitch^2; kept short because a driver
+        # expression is cut at 256 characters
+        y2, p2 = float(zl @ zl), float(xl @ xl)
+        angle = f"sqrt((o - i) * (o - i) * {y2:.6f} + (d - u) * (d - u) * {p2:.6f})"
+        exprs = [angle] + [f"{c} / max({angle}, 0.000001)" for c in comp]
+        for idx, expr in enumerate(exprs):
+            pb.driver_remove("rotation_axis_angle", idx)
+            drv = pb.driver_add("rotation_axis_angle", idx).driver
+            drv.type = 'SCRIPTED'
+            for vn, k in (("o", "Out"), ("i", "In"), ("u", "Up"), ("d", "Down")):
+                v = drv.variables.new()
+                v.name = vn
+                # through the body object: a Key target only refreshed one update late
+                v.targets[0].id_type = 'OBJECT'
+                v.targets[0].id = body
+                v.targets[0].data_path = f'data.shape_keys.key_blocks["{names[k]}"].value'
+            drv.expression = expr
+            assert len(expr) < 250, expr
+        done += 1
+    bpy.context.view_layer.update()    # builds the driver relations, so the first key change counts
+    return done
+
+
 def build(rig, ict=None):
     """Fit, transfer and write the face shapes; returns a report dict."""
     body = rig.insideout.body
@@ -299,8 +418,8 @@ def build(rig, ict=None):
         co[idx] += d
         _set_key(body, name, co)
     _hide_base_inner(body, h.inner)
-    if "jawOpen" in shapes:
-        _hide_lip_seam(body, idx, h.faces, verts[idx], shapes["jawOpen"])
+    if shapes:
+        _hide_mouth(body, idx, h.faces, verts[idx], h.anchors)
     parts, pidx = _parts_mesh(rig, ict, fit)
     s, r, _ = fit.similarity
     _basis(parts)
@@ -313,8 +432,9 @@ def build(rig, ict=None):
         name = ft.arkit_name(ict_name)
         _set_key(parts, name, fit.points[pidx] + s * e @ r.T)
         _drive(parts, body, name)
+    gaze = drive_gaze(rig, body)
     rig["insideout_face"] = {"residual_mm": round(fit.residual * 1000, 3), "shapes": len(shapes)}
-    return dict(shapes=len(shapes), residual_mm=fit.residual * 1000, parts=parts.name,
+    return dict(shapes=len(shapes), residual_mm=fit.residual * 1000, parts=parts.name, gaze_drivers=gaze,
                 moved=int(sum((np.linalg.norm(d, axis=1) > 1e-4).any() for d in shapes.values())))
 
 

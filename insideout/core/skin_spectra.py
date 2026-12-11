@@ -135,6 +135,22 @@ class SkinFit:
         return self.base * np.exp(-(m * self.sigma_m + b * self.sigma_b))
 
 
+def _anchored_fit(m, b, y, sm_phys, sb_phys, pull: float = 0.02):
+    """Least squares y = lb - m*sm - b*sb, pulled towards the physical slopes (ridge with
+    weight ``pull`` per person) and kept within half to twice of them, so blood stays the
+    pigment that reddens skin while melanin is free to reach the darkest people."""
+    n = len(m)
+    X = np.stack([np.ones_like(m), -m, -b], 1)
+    R = np.diag([0.0, 1.0, 1.0]) * pull * n
+    prior = np.array([0.0, sm_phys, sb_phys])
+    sol = np.linalg.solve(X.T @ X + R, X.T @ y + R @ prior)
+    lb, sm, sb = sol
+    sm = float(np.clip(sm, 0.5 * sm_phys, 2.0 * sm_phys))
+    sb = float(np.clip(sb, 0.5 * sb_phys, 2.0 * sb_phys))
+    lb = float(np.mean(y + m * sm + b * sb))
+    return lb, sm, sb
+
+
 def fit_spectral(wavelengths, reflectance, oxygen: float = 0.75) -> tuple["SkinFit", dict]:
     """Physically pinned fit: in log reflectance, every person is a shared base spectrum minus
     melanin times the melanin absorption shape minus blood times the haemoglobin shape. The
@@ -192,16 +208,21 @@ def fit_spectral(wavelengths, reflectance, oxygen: float = 0.75) -> tuple["SkinF
 
     db = np.linspace(max(bm - 0.3, 0.0), bm + 0.3, 7)
     dm = np.linspace(max(mm - 0.3, 0.0), mm + 0.3, 7)
-    sb = slope(kb, db, mm * km)
-    sm = slope(km, dm, bm * kb)
-    mean_rgb = np.log(np.clip(reflectance_to_acescg(wl, np.exp(c - mm * km - bm * kb)[None])[0], 1e-6, None))
-    lb = mean_rgb + mm * sm + bm * sb
+    sb_phys = slope(kb, db, mm * km)
+    sm_phys = slope(km, dm, bm * kb)
+    # then fit the measured RGB per channel, anchored to those slopes: the slopes alone are
+    # taken at the average person and missed the darkest skin by a third; a free fit traded
+    # blood against melanin and flipped blood's sign
+    ya = np.log(alb)
+    lb, sm, sb = np.zeros(3), np.zeros(3), np.zeros(3)
+    for ch in range(3):
+        lb[ch], sm[ch], sb[ch] = _anchored_fit(m, b, ya[:, ch], sm_phys[ch], sb_phys[ch])
     pred = lb - np.outer(m, sm) - np.outer(b, sb)
     rms = float(np.sqrt(np.mean((pred - np.log(alb)) ** 2)))
     worst = float(np.max(np.abs(np.exp(pred) / alb - 1)))
     # deoxygenated blood (cold, pale, bruise): same amounts, the deoxy-haemoglobin shape
     kd = blood_absorption(wl, 0.0) * (kb.mean() / blood_absorption(wl, oxygen).mean())
-    sigma_deoxy = slope(kd, db, mm * km)
+    sigma_deoxy = sb * slope(kd, db, mm * km) / np.maximum(sb_phys, 1e-6)
     detail = dict(wavelengths=wl, base_spectrum=np.exp(c), melanin_shape=km, blood_shape=kb, spectral_rms_log=spec_rms,
                   albedo=alb, sigma_deoxy=sigma_deoxy)
     return SkinFit(np.exp(lb), sm, sb, m, b, rms, worst), detail

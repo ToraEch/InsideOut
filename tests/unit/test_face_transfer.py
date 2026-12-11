@@ -144,9 +144,18 @@ def test_eye_uv_and_lip_seam():
     front = pts[:, 1] < -0.999
     assert np.allclose(r[front], 0, atol=1e-6)
     assert (r <= 0.5 + 1e-9).all() and np.allclose(r[pts[:, 1] > 0.01], 0.5)
-    # lip seam: a strip whose far edge moves away is found, the rest is not
-    v = np.array([[0, 0, 0], [1, 0, 0], [1, 0, 0.01], [0, 0, 0.01], [0, 0, 1], [1, 0, 1]], float)
-    f = np.array([[0, 1, 2, 3], [3, 2, 5, 4]])
-    d = np.zeros_like(v)
-    d[[2, 3, 4, 5], 2] = 0.2
-    assert face.lip_seam(v, f, d).tolist() == [0]
+    # mouth lining: an enclosed bag behind the lips is found, the outer skin is not
+    def sphere(c, r, n=24):
+        th, ph = np.linspace(0.05, np.pi - 0.05, n), np.linspace(0, 2 * np.pi, n, endpoint=False)
+        T, P = np.meshgrid(th, ph, indexing="ij")
+        v = np.stack([np.sin(T) * np.cos(P), np.sin(T) * np.sin(P), np.cos(T)], -1).reshape(-1, 3) * r + c
+        i = np.arange(n * n).reshape(n, n)
+        q = np.stack([i[:-1, :], i[:-1, np.r_[1:n, 0]], i[1:, np.r_[1:n, 0]], i[1:, :]], -1).reshape(-1, 4)
+        return v, q
+    vo, fo = sphere(np.zeros(3), 0.1)
+    vi, fi = sphere(np.array([0.0, -0.07, 0.0]), 0.01)
+    v = np.vstack([vo, vi])
+    f = np.vstack([fo, fi + len(vo)])
+    got = face.mouth_interior(v, f, 0.0, -0.1)
+    assert len(got) and (got >= len(fo)).all()
+    assert len(got) > 0.5 * len(fi)

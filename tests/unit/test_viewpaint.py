@@ -151,7 +151,7 @@ def test_to_detail_modes():
     mask = np.ones((4, 4), bool)
     mask[3, 3] = False
     d = vp.to_detail(col, mask)
-    np.testing.assert_allclose(d[mask].mean(0), 1.0, atol=1e-9)  # tone left to melanin/blood
+    np.testing.assert_allclose(d[1, 1], 1.0, atol=1e-9)  # typical skin is 1: tone left to melanin/blood
     assert d[0, 0, 0] > 1.5 and np.allclose(d[3, 3], 1.0)
     d2 = vp.to_detail(col, mask, albedo=(0.6, 0.3, 0.2))
     np.testing.assert_allclose(d2[1, 1], 1.0)
@@ -176,7 +176,8 @@ def test_bake_tile_end_to_end(head):
     assert b.coverage > 0.8
     assert b.detail.shape == (96, 96, 3) and np.isfinite(b.detail).all()
     assert 0.0 <= b.detail.min() and b.detail.max() <= 2.0
-    np.testing.assert_allclose(b.detail[b.texels.mask].mean(0), 1.0, atol=0.1)
+    # normalised to the best-seen skin, so the tile as a whole sits near 1 (the test field varies)
+    np.testing.assert_allclose(np.median(b.detail[b.texels.mask], 0), 1.0, atol=0.15)
     assert np.allclose(b.detail[~b.texels.mask & (b.detail.sum(-1) == 3.0)], 1.0)
 
 

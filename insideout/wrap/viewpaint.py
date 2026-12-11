@@ -24,10 +24,11 @@ from ..core import udim
 from ..core import viewpaint as vp
 
 LAYER_MAP = "albedo_detail"
-DEFAULT_PROMPT = ("photograph of a completely bald person's head, realistic skin with pores, fine freckles and natural "
-                  "colour variation, flat even overcast lighting, no shadows, no shine, neutral expression, plain grey "
-                  "background")
-DEFAULT_NEGATIVE = ("hair, stubble, buzz cut, hat, glasses, makeup, harsh shadows, specular highlights, rim light, "
+DEFAULT_PROMPT = ("photograph of a person's head with a completely bald scalp, natural defined eyebrows, "
+                  "realistic skin with pores, fine freckles and natural colour variation, natural lip colour, "
+                  "flat even overcast lighting, no shadows, no shine, neutral expression, plain grey background")
+DEFAULT_NEGATIVE = ("scalp hair, hairstyle, stubble, beard, buzz cut, hat, glasses, makeup, harsh shadows, "
+                    "specular highlights, rim light, "
                     "coloured light, text, watermark, cartoon, painting, blurry, extra face")
 # The model knows faces too well: views that look at the back or top of a head still get a face
 # painted in. The head sets therefore only use views that see the face; what they miss is filled.
