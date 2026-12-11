@@ -281,6 +281,7 @@ class IO_PT_skin(bpy.types.Panel):
         row = layout.row(align=True)
         row.operator("insideout.textures_paint", icon='BRUSH_DATA')
         row.operator("insideout.textures_save", icon='FILE_TICK', text="Save")
+        self._draw_viewpaint(context, layout)
         header, body = layout.panel("io_skin_blood", default_closed=False)
         header.label(text="Blood and colour", icon='MATERIAL')
         if body:
@@ -307,6 +308,37 @@ class IO_PT_skin(bpy.types.Panel):
             bad = st.shipping_ok()
             if bad:
                 wrap(body.box(), context, "Concept-only layers are on: " + ", ".join(bad), icon='ERROR')
+
+    def _draw_viewpaint(self, context, layout):
+        g, s = context.scene.insideout_gen, context.scene.insideout_viewpaint
+        header, body = layout.panel("io_skin_viewpaint", default_closed=True)
+        header.label(text="Paint from views (AI)", icon='CAMERA_DATA')
+        if not body:
+            return
+        row = body.row(align=True)
+        row.prop(g, "workflow", text="")
+        row.operator("insideout.gen_refresh", text="", icon='FILE_REFRESH')
+        col = body.column(align=True)
+        col.prop(s, "tile")
+        row = col.row(align=True)
+        row.prop(s, "views", expand=True)
+        row = col.row(align=True)
+        row.prop(g, "size", text="View px")
+        row.prop(s, "resolution", text="Texels")
+        body.prop(g, "prompt", text="", placeholder="Prompt (a default skin prompt is used when empty)")
+        body.prop(g, "negative", text="", placeholder="Negative prompt")
+        row = body.row(align=True)
+        row.prop(g, "seed")
+        row.prop(s, "keep_tone", toggle=True, icon='COLOR')
+        body.prop(g, "for_shipping")
+        row = body.row()
+        row.scale_y = 1.4
+        row.operator("insideout.viewpaint", icon='RENDER_STILL')
+        row = body.row(align=True)
+        row.operator("insideout.viewpaint_guides", icon='MOD_WIREFRAME')
+        row.operator("insideout.viewpaint_bake", icon='TEXTURE')
+        if s.status:
+            wrap(body, context, s.status, icon='INFO')
 
     def _draw_lookdev(self, context, layout, rig):
         row = layout.row()

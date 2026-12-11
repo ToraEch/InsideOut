@@ -1,0 +1,180 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""AI view painting in Blender: guides on disk, a fake nb_gen paints the views, the bake
+becomes an albedo_detail layer of the texture stack and the material picks it up."""
+import json
+import os
+
+import bpy
+import numpy as np
+import pytest
+
+from insideout.core import texstack as ts
+from insideout.core import viewpaint as vp
+from insideout.wrap import textures
+from insideout.wrap import viewpaint as wvp
+
+DATA = os.path.join(os.path.dirname(__file__), "..", "..", "insideout", "data", "anny_base.npz")
+pytestmark = pytest.mark.skipif(not os.path.exists(DATA), reason="baked base data missing")
+SIZE = 96
+
+
+def _char():
+    assert bpy.ops.insideout.character_add(name="HeroA") == {'FINISHED'}
+    return bpy.context.view_layer.objects.active
+
+
+def _settings(tmp_path):
+    g, s = bpy.context.scene.insideout_gen, bpy.context.scene.insideout_viewpaint
+    g.out_dir = str(tmp_path)
+    g.size = "1024"
+    s.views = "4"
+    s.resolution = "1024"
+    return g, s
+
+
+def _field(p):
+    return np.stack([0.6 + 0.2 * np.sin(p[:, 0] * 60), 0.45 + 0.1 * np.cos(p[:, 2] * 50), np.full(len(p), 0.35)], 1)
+
+
+class FakeNb:
+    """Paints each view with a colour field over the surface, like a consistent model would."""
+
+    def __init__(self, job):
+        self.job, self.calls = job, []
+
+    def generate(self, workflow, out_path, depth, normal, lines, refs, size, **kw):
+        assert os.path.exists(depth) and os.path.exists(normal) and os.path.exists(lines)
+        self.calls.append(dict(out=out_path, refs=list(refs), size=size))
+        name = os.path.basename(out_path)[len("painted_"):-4]
+        g = self.job.guides[name]
+        tris = self.job.tris
+        img = np.zeros(g.mask.shape + (3,))
+        m = g.mask
+        img[m] = _field((g.bary[m][:, :, None] * self.job.points[tris[g.tri[m]]]).sum(1))
+        wvp._save_png(img, out_path)
+        meta = os.path.splitext(out_path)[0] + ".json"
+        with open(meta, "w") as f:
+            json.dump(dict(workflow=workflow, seed=kw.get("seed")), f)
+        return dict(images=[out_path], meta=meta)
+
+
+def test_png_round_trip(tmp_path):
+    a = np.random.default_rng(0).uniform(0, 1, (8, 12, 3))
+    p = str(tmp_path / "t.png")
+    wvp._save_png(a, p)
+    b = wvp._load_png(p)
+    assert b.shape == (8, 12, 3)
+    np.testing.assert_allclose(a, b, atol=1 / 255 + 1e-6)
+    assert not [i for i in bpy.data.images if i.name.startswith("io_vp")]
+
+
+def test_job_frames_the_head_and_writes_guides(tmp_path):
+    rig = _char()
+    job = wvp.Job(rig, 1001, wvp.VIEW_SETS["4"], SIZE, str(tmp_path))
+    job.write_guides()
+    for v in job.views:
+        for kind in ("depth", "normal", "lines"):
+            assert os.path.exists(job.path(kind, v.name))
+        m = job.guides[v.name].mask
+        assert 0.1 < m.mean() < 0.9
+    # every point of the head tile is inside every frame (the neck and body may run out of it)
+    on = vp.tile_faces(job.corner, job.uv, 1001)
+    head = job.points[np.unique(job.tris[on])]
+    for v in job.views:
+        x, y, z = v.project(head)
+        assert (x > 0).all() and (x < SIZE).all() and (y > 0).all() and (y < SIZE).all() and (z > 0).all()
+    seam = wvp._seam_triangles(job.tris, job.corner, job.uv)
+    assert 0 < seam.mean() < 0.5
+
+
+def test_job_refuses_an_empty_tile(tmp_path):
+    rig = _char()
+    with pytest.raises(ValueError):
+        wvp.Job(rig, 1009, ("front",), SIZE, str(tmp_path))
+
+
+def test_paint_and_bake_builds_a_layer(tmp_path):
+    rig = _char()
+    job = wvp.Job(rig, 1001, wvp.VIEW_SETS["4"], SIZE, str(tmp_path / "run"))
+    job.write_guides()
+    nb = FakeNb(job)
+    meta = wvp.run_views(nb, job, "sdxl_union_ipadapter", "p", "n", 7)
+    assert len(nb.calls) == 4 and nb.calls[0]["refs"] == []
+    assert all(c["refs"] == [job.path("painted", "front")] for c in nb.calls[1:])  # front is the style ref
+    assert meta["meta"].endswith(".json")
+    b, path = wvp.bake(rig, job, 128, "AI paint test", meta={"workflow": "sdxl_union_ipadapter"})
+    assert b.coverage > 0.6
+    for tile in (1001, 1002, 1003, 1004):
+        assert os.path.exists(path.replace("<UDIM>", str(tile)))
+    st = textures.stack(rig)
+    la = [la for la in st.layers if la.kind == "AI_PAINT"]
+    assert len(la) == 1 and la[0].map == "albedo_detail" and la[0].blend == "MULTIPLY"
+    assert la[0].meta["tile"] == 1001 and la[0].meta["workflow"] == "sdxl_union_ipadapter"
+    mat = bpy.data.materials[textures.MATERIAL_PREFIX + rig.name]
+    imgs = [n for n in mat.node_tree.nodes if n.type == 'TEX_IMAGE' and n.image and n.image.source == 'TILED']
+    assert any(path.split("/")[-1].split(".")[0] in n.image.filepath for n in imgs)
+    # baking again under the same name replaces the layer
+    wvp.bake(rig, job, 128, "AI paint test")
+    assert len([la for la in textures.stack(rig).layers if la.kind == "AI_PAINT"]) == 1
+    # the saved detail keeps the painting's pattern (red follows the field, blue stays flatter)
+    m = b.texels.mask
+    d = b.detail[m]
+    truth = _field(b.texels.pos[m])
+    assert np.corrcoef(d[:, 0], truth[:, 0])[0, 1] > 0.6
+    assert d[:, 0].std() > 1.5 * d[:, 2].std()
+
+
+def test_operator_blocking_run_with_fake_model(tmp_path, monkeypatch):
+    from insideout.wrap import film
+    rig = _char()
+    g, s = _settings(tmp_path)
+    monkeypatch.setattr(wvp.Job, "__init__", _small_job(wvp.Job.__init__))
+    made = {}
+
+    class Nb:
+        def generate(self, **kw):
+            return made["nb"].generate(**kw)
+
+
+    real_write = wvp.Job.write_guides
+
+    def write(self):
+        made["nb"] = FakeNb(self)
+        return real_write(self)
+
+    monkeypatch.setattr(wvp.Job, "write_guides", write)
+    monkeypatch.setattr(wvp, "_nb", Nb)
+    film.workflow_items()
+    g.workflow = "sdxl_union_ipadapter"
+    g.for_shipping = True
+    assert bpy.ops.insideout.viewpaint(blocking=True) == {'FINISHED'}
+    assert "Painted 4 views" in s.status and not s.busy
+    la = [la for la in textures.stack(rig).layers if la.kind == "AI_PAINT"]
+    assert la and la[0].shipping
+    # bake again from the files on disk
+    assert bpy.ops.insideout.viewpaint_bake() == {'FINISHED'}
+    assert bpy.ops.insideout.viewpaint_guides() == {'FINISHED'}
+
+
+def test_operator_refuses_research_models_for_shipping(tmp_path):
+    from insideout.wrap import film
+    _char()
+    g, _ = _settings(tmp_path)
+    film.workflow_items()
+    g.workflow = "qwen_t2i"
+    g.for_shipping = True
+    with pytest.raises(RuntimeError):
+        bpy.ops.insideout.viewpaint(blocking=True)
+
+
+def test_bake_without_paintings_fails_cleanly(tmp_path):
+    _char()
+    _settings(tmp_path)
+    with pytest.raises(RuntimeError):
+        bpy.ops.insideout.viewpaint_bake()
+
+
+def _small_job(init):
+    def wrapped(self, rig, tile, names, size, folder):
+        return init(self, rig, tile, names, SIZE, folder)
+    return wrapped
