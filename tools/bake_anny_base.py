@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 
 import numpy as np
 
@@ -121,6 +122,7 @@ def bake(out_path: str) -> dict:
         parity_heads=heads.astype(np.float32),
         **{f"anchor_{k}": v.astype(np.float32) for k, v in anchors.items()},
     )
+    Path(out_path).parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(out_path, **data)
     return meta
 

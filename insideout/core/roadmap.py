@@ -6,7 +6,7 @@ PLANNED = {
     "HEALTH": (2, [
         ("Lifestyle", ["Fitness", "Training type (endurance / strength)", "Body fat distribution",
                        "Posture", "Biological age offset"]),
-        ("Health", ["Malnourished", "Dehydration", "Illness", "Cryo-sleep wasting",
+        ("Health", ["Malnourished", "Dehydration", "Illness", "Long immobility wasting",
                     "Per-limb atrophy", "Injury recovery"]),
     ]),
     "ANATOMY": (4, [
