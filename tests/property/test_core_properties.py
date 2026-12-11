@@ -126,10 +126,19 @@ def test_symmetric_settings_give_a_symmetric_body(base, mirror, data):
         v = data.draw(bipolar, label=p)
         local["l-" + p] = v
         local["r-" + p] = v
-    v = base.rest_vertices(phen, local)
+    raw = base.rest_vertices(phen, local)
+    v = base.rest_vertices(phen, local, symmetric=True)
     ok = mirror >= 0
     mv = v[mirror[ok]] * np.array([-1, 1, 1])
-    assert np.abs(mv - v[ok]).max() < 2e-3
+    assert np.abs(mv - v[ok]).max() < 1e-9  # exact with symmetry on
+    # the raw MakeHuman data is only nearly symmetric (up to ~1 cm at a few extreme vertices)
+    assert np.abs(raw[mirror[ok]] * np.array([-1, 1, 1]) - raw[ok]).max() < 0.015
+    # symmetrising moves nothing much
+    assert np.abs(v - raw).max() < 0.008
+    heads, tails = base.rest_bones(phen, local, symmetric=True)
+    bm = base.bone_mirror
+    assert (bm >= 0).all()
+    np.testing.assert_allclose(heads[bm] * np.array([-1, 1, 1]), heads, atol=1e-9)
 
 
 @needs_data

@@ -102,8 +102,9 @@ def evaluate(char) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Rest vertices, bone heads and tails, with the feet on the floor (Z = 0)."""
     phen, local = parameters(char)
     b = base()
-    v = b.rest_vertices(phen, local)
-    heads, tails = b.rest_bones(phen, local)
+    sym = bool(getattr(char, "symmetric", False))
+    v = b.rest_vertices(phen, local, symmetric=sym)
+    heads, tails = b.rest_bones(phen, local, symmetric=sym)
     dz = -v[:, 2].min()
     v[:, 2] += dz
     heads = heads.copy()

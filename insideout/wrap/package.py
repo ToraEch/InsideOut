@@ -148,7 +148,29 @@ def material_data(mat) -> up.MaterialData:
         md.metallic = float(val("Metallic", default=md.metallic))
         md.opacity = float(val("Alpha", default=1.0))
         md.subsurface = float(val("Subsurface Weight", "Subsurface", default=0.0))
+    if mat.get("insideout_texstack") and nt is not None:
+        _texstack_material(mat, md)
     return md
+
+
+def _texstack_material(mat, md):
+    """Skin materials from the texture stack: saved UDIM sets go into the package, and the
+    preview colour is the melanin/blood model at the base values and current controls."""
+    from ..core import texstack as ts
+    from . import textures
+    for n in mat.node_tree.nodes:
+        im = getattr(n, "image", None)
+        if n.type == 'TEX_IMAGE' and im is not None and im.get("insideout_map"):
+            path = bpy.path.abspath(im.filepath_raw)
+            if "<UDIM>" in path and up.udim_files(path):
+                md.textures[im["insideout_map"]] = (path, im.colorspace_settings.name)
+    rig = bpy.data.objects.get(mat.name[len(textures.MATERIAL_PREFIX):])
+    ctl = {k: float(rig.get(k, 0.0)) for k, _l, _d in textures.CONTROLS} if rig is not None else {}
+    blood, oxygen = ts.blood_controls(ts.SPEC["blood"].default[0], ctl.get("nb_flush", 0.0), ctl.get("nb_pale", 0.0),
+                                      ctl.get("nb_cold", 0.0))
+    md.base_color = tuple(float(c) for c in ts.skin_albedo(ts.SPEC["melanin"].default[0], blood, oxygen))
+    md.roughness = ts.SPEC["roughness"].default[0]
+    md.subsurface = 1.0
 
 
 def curves_data(rig, meshes):
