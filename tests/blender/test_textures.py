@@ -47,8 +47,11 @@ def test_material_is_wired_for_film_skin():
     nt = mat.node_tree
     bsdf = next(n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED')
     assert bsdf.subsurface_method == 'RANDOM_WALK_SKIN'
-    for socket in ("Base Color", "Roughness", "Subsurface Radius", "Normal", "Specular IOR Level"):
+    for socket in ("Base Color", "Roughness", "Subsurface Radius", "Specular IOR Level"):
         assert bsdf.inputs[socket].is_linked, socket
+    # no normal map painted: nothing on Normal, so the displacement bump (micro-detail) shows
+    assert not bsdf.inputs["Normal"].is_linked
+    assert not any(n.type == 'NORMAL_MAP' for n in nt.nodes)
     out = next(n for n in nt.nodes if n.type == 'OUTPUT_MATERIAL')
     assert out.inputs["Surface"].is_linked and out.inputs["Displacement"].is_linked
     uv_nodes = [n for n in nt.nodes if n.type == 'UVMAP']
@@ -171,3 +174,33 @@ def test_saved_textures_travel_with_the_usd_package(tmp_path):
     pub = up.publish(ch, tmp_path / "usd")
     tex = sorted(p.name for p in (pub.path.parent / "textures").iterdir())
     assert len(tex) == 8 and all(n.endswith(".exr") for n in tex)  # 2 maps x 4 tiles
+
+
+def test_painted_normal_map_keeps_the_displacement_bump():
+    rig = _char()
+    st = textures.stack(rig)
+    st.add(ts.Layer(name="sculpt", kind="SCULPT_BAKE", map="normal", source="//missing.<UDIM>.exr"))
+    textures.save_stack(rig, st)
+    mat, _ = textures.build(rig)
+    bsdf = next(n for n in mat.node_tree.nodes if n.type == 'BSDF_PRINCIPLED')
+    bump = bsdf.inputs["Normal"].links[0].from_node
+    assert bump.type == 'BUMP'
+    assert bump.inputs["Height"].is_linked and bump.inputs["Normal"].links[0].from_node.type == 'NORMAL_MAP'
+    assert mat.displacement_method == 'DISPLACEMENT'
+
+
+def test_painted_colour_layer_reaches_the_shader_unchanged(tmp_path):
+    """A colour EXR layer must come through at its saved value: saving through a colour
+    space once put an sRGB curve on it (0.5 -> 0.735) and washed out every painting."""
+    from insideout.wrap import viewpaint as wvp
+    rig = _char()
+    st = textures.stack(rig)
+    path = ts.udim_path(str(tmp_path), rig.name, "albedo_detail_grey")
+    for t in sorted(st.tiles):
+        wvp._save_exr(np.full((8, 8, 3), 0.5 if t == 1001 else 1.0), path.replace("<UDIM>", str(t)))
+    st.add(ts.Layer(name="grey", kind="AI_PAINT", map="albedo_detail", blend="MULTIPLY", source=path))
+    textures.save_stack(rig, st)
+    mat, _ = textures.build(rig)
+    got = _bake_skin_colour(rig, mat)
+    want = ts.skin_albedo(ts.SPEC["melanin"].default[0], ts.SPEC["blood"].default[0]) * 0.5
+    np.testing.assert_allclose(got, want, atol=3e-3)
