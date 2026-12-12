@@ -173,3 +173,24 @@ def test_blink_closes_the_eye(ict):
         assert len(shown) <= 2, (key, len(shown))
         rest = ft.eye_showing(verts[h.vertices], h.faces, h.anchors[eye], h.anchors[f"{eye}_radius"])
         assert len(rest) > 100                                   # open at rest
+
+
+def test_lip_line_is_creased_for_subdivision(ict):
+    """Subdivision drew the lips' meeting line apart and showed a dark slit at rest."""
+    from insideout.wrap import face
+    rig = _char()
+    face.build(rig, ict)
+    me = rig.insideout.body.data
+    cr = np.zeros(len(me.edges), np.float32)
+    me.attributes["crease_edge"].data.foreach_get("value", cr)
+    mouth = {i for i, m in enumerate(me.materials) if m and m.name in (face.SEAM_MATERIAL, face.LINING_MATERIAL)}
+    creased = set(np.nonzero(cr > 0.99)[0].tolist())
+    assert len(creased) > 20
+    sides = {e: set() for e in creased}
+    keys = {tuple(sorted(e.vertices)): e.index for e in me.edges}
+    for p in me.polygons:
+        for k in p.edge_keys:
+            e = keys[tuple(sorted(k))]
+            if e in sides:
+                sides[e].add(p.material_index in mouth)
+    assert all(s == {True, False} for s in sides.values())

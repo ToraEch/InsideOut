@@ -409,8 +409,33 @@ def _hide_mouth(body, idx, head_faces, head_verts, anchors, jaw_delta=None):
                 mi[p.index] = slot
                 n += 1
     me.polygons.foreach_set("material_index", mi)
+    _crease_lip_line(me, mi, {s for s, _ in slots.values()})
     me.update()
     return n
+
+
+def _crease_lip_line(me, material_index, mouth_slots):
+    """Crease the edges where lip skin meets the hidden mouth faces. Subdivision smoothing
+    otherwise draws the lips' meeting line apart and shows a dark slit at rest (gate 7)."""
+    if not mouth_slots:
+        return 0
+    mouth = np.isin(material_index, list(mouth_slots))
+    ne = len(me.edges)
+    ev = np.empty(ne * 2, np.int32)
+    me.edges.foreach_get("vertices", ev)
+    key = {tuple(sorted(e)): i for i, e in enumerate(ev.reshape(-1, 2).tolist())}
+    touch = np.zeros((ne, 2), bool)           # (borders a skin face, borders a mouth face)
+    for p in me.polygons:
+        side = 1 if mouth[p.index] else 0
+        for a, b in p.edge_keys:
+            touch[key[(a, b) if a < b else (b, a)], side] = True
+    line = touch[:, 0] & touch[:, 1]
+    att = me.attributes.get("crease_edge") or me.attributes.new("crease_edge", 'FLOAT', 'EDGE')
+    vals = np.zeros(ne, np.float32)
+    att.data.foreach_get("value", vals)
+    vals[line] = 1.0
+    att.data.foreach_set("value", vals)
+    return int(line.sum())
 
 
 def _drive(parts, body, name):
