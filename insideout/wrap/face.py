@@ -223,9 +223,20 @@ def _parts_mesh(rig, ict, fit):
     for p in ("eyeball_l", "eyeball_r"):
         sl = remap[np.arange(ict.part(p).start, ict.part(p).stop)]
         shells = _shells(f, sl, pts)
+        # the ICT eyeball has a real pupil opening, off its mean point: the painted pupil
+        # is centred on that opening, or the eye shows two pupils side by side
+        hole = None
+        for shell in shells:
+            sh = np.zeros(len(idx), bool)
+            sh[shell] = True
+            hole = ft.opening_centre(pts, f[sh[f[:, 0]]], pts[shell].mean(0))
+            if hole is not None:
+                break
         for k, shell in enumerate(shells):
             c = pts[shell].mean(0)
-            vuv[shell] = eye_uv(pts[shell], c, float(np.linalg.norm(pts[shell] - c, axis=1).mean()))
+            if hole is not None:
+                c = np.array([hole[0], c[1], hole[2]])
+            vuv[shell] = eye_uv(pts[shell], c, float(np.linalg.norm(pts[shell] - pts[shell].mean(0), axis=1).mean()))
             if k == len(shells) - 1 and len(shells) > 1:
                 outer = np.zeros(len(idx), bool)
                 outer[shell] = True
@@ -332,7 +343,7 @@ def mouth_interior(head_verts, head_faces, lip_z, lip_front_y, box=(0.035, 0.03,
 
 
 LINING_MATERIAL = "IO_MouthLining"
-LINING_OPAQUE = 0.009   # metres behind the lip front kept as opaque lining
+LINING_OPAQUE = 0.02    # metres behind the lip front kept as opaque lining (9 mm left a gap at 3/4)
 
 
 def _seam_material(name, kind):

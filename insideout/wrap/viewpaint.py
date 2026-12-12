@@ -119,14 +119,17 @@ def _load_png(path: str) -> np.ndarray:
 
 
 def _save_exr(arr: np.ndarray, path: str, data: bool = False):
-    """``data``: raw values (Non-Color), e.g. heights; otherwise ACEScg colour."""
+    """Write ``arr`` to an EXR exactly as the numbers are. Colour arrays are ACEScg values
+    and the material reads them as ACEScg; ``data`` (heights, multipliers) is read raw.
+    The buffer is always tagged Non-Color while saving: a float image tagged with a colour
+    space is converted on save (it came out with an sRGB curve: 0.5 -> 0.735, which
+    flattened every painted colour layer)."""
     h, w = arr.shape[:2]
     rgba = np.ones((h, w, 4), np.float32)
     rgba[..., :3] = arr[..., :3]
     im = bpy.data.images.new("io_vp_exr", w, h, alpha=False, float_buffer=True)
     try:
-        im.colorspace_settings.name = (ts.RAW if data else
-                                       ts.ACESCG if ts.ACESCG in _colorspaces() else 'Linear Rec.709')
+        im.colorspace_settings.name = ts.RAW
         im.pixels.foreach_set(rgba[::-1].ravel())
         im.use_half_precision = True
         im.update()  # see textures.save_textures: the format only sticks once the buffer exists
