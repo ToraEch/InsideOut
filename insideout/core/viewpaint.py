@@ -503,6 +503,7 @@ class Bake:
     detail: np.ndarray     # (res, res, 3) albedo_detail multiplier, 1 outside the islands
     coverage: float        # share of island texels some view saw (before filling)
     texels: Texels
+    confidence: np.ndarray | None = None   # (res, res) 0..1, how much of the painting each texel kept
 
 
 def bake_tile(points, faces, face_uv, uv, tile: int, res: int, painted: list[tuple[Guides, np.ndarray]],
@@ -522,4 +523,4 @@ def bake_tile(points, faces, face_uv, uv, tile: int, res: int, painted: list[tup
     detail = to_detail(lit, pad, albedo, ref_region=(conf > 0.9) & seen)
     detail = 1.0 + (detail - 1.0) * conf[..., None]
     cov = float(seen[tx.mask].mean()) if tx.mask.any() else 0.0
-    return Bake(detail, cov, tx)
+    return Bake(detail, cov, tx, conf)

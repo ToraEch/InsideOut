@@ -116,7 +116,7 @@ def test_paint_and_bake_builds_a_layer(tmp_path):
     wvp.bake(rig, job, 128, "AI paint test")
     assert len([la for la in textures.stack(rig).layers if la.kind == "AI_PAINT"]) == 1
     # the saved detail keeps the painting's pattern (red follows the field, blue stays flatter)
-    m = b.texels.mask
+    m = b.texels.mask & (b.confidence > 0.9)     # where the painting is kept in full
     d = b.detail[m]
     truth = _field(b.texels.pos[m])
     assert np.corrcoef(d[:, 0], truth[:, 0])[0, 1] > 0.6
