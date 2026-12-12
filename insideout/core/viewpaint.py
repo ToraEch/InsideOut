@@ -307,7 +307,7 @@ def project(tx: Texels, painted: list[tuple[Guides, np.ndarray]], power: float =
 
 
 def confidence(tx: Texels, painted: list[tuple[Guides, np.ndarray]], lo: float = 0.45, hi: float = 0.75,
-               depth_tol: float = 0.004, neck: float = 0.03, soften: int = 6) -> np.ndarray:
+               depth_tol: float = 0.004, neck: float = 0.06, soften: int = 6) -> np.ndarray:
     """How much to trust the painting per texel, 0..1: the best view must look at the
     texel within about 45 degrees (``hi`` = cos 41) to count fully; nearer grazing it fades
     out, so profile views are never stretched round the back of the head. It also fades over

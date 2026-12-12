@@ -274,14 +274,21 @@ def _closest_on_triangles(p, a, b, c):
     return bary
 
 
-def closest_points(query: np.ndarray, verts: np.ndarray, tris: np.ndarray, candidates: int = 12):
+def closest_points(query: np.ndarray, verts: np.ndarray, tris: np.ndarray, candidates: int = 12,
+                   query_normals: np.ndarray | None = None, min_dot: float = 0.0, nearest_k: int = 4):
     """(triangle index, barycentrics, distance) of each query point's closest surface point,
-    searching the triangles around its nearest vertices."""
+    searching the triangles around its nearest vertices. With ``query_normals`` a triangle
+    facing the other way (normal dot below ``min_dot``) only wins if nothing else is near:
+    where two lips touch, the upper lip must take the upper lip's motion, not the lower's."""
     vt = [[] for _ in range(len(verts))]
     for ti, t in enumerate(tris):
         for v in t:
             vt[v].append(ti)
-    nearest_k = min(4, len(verts))
+    nearest_k = min(nearest_k, len(verts))
+    tn = None
+    if query_normals is not None:
+        tn = np.cross(verts[tris[:, 1]] - verts[tris[:, 0]], verts[tris[:, 2]] - verts[tris[:, 0]])
+        tn /= np.maximum(np.linalg.norm(tn, axis=1, keepdims=True), 1e-12)
     best_t = np.zeros(len(query), np.int64)
     best_b = np.zeros((len(query), 3))
     best_d = np.full(len(query), np.inf)
@@ -299,13 +306,16 @@ def closest_points(query: np.ndarray, verts: np.ndarray, tris: np.ndarray, candi
             bb = _closest_on_triangles(pp, verts[tc[:, 0]], verts[tc[:, 1]], verts[tc[:, 2]])
             pts = (bb[:, :, None] * verts[tc]).sum(1)
             d = np.linalg.norm(pts - q[row], axis=1)
-            k = d.argmin()
+            score = d
+            if tn is not None:
+                score = d + 1.0 * ((tn[cand] @ query_normals[s + row]) < min_dot)
+            k = score.argmin()
             best_t[s + row], best_b[s + row], best_d[s + row] = cand[k], bb[k], d[k]
     return best_t, best_b, best_d
 
 
 def transfer(ict: IctFace, fit: FaceFit, target: np.ndarray, max_dist: float = 0.01,
-             names=None) -> dict[str, np.ndarray]:
+             names=None, target_faces: np.ndarray | None = None) -> dict[str, np.ndarray]:
     """ARKit name -> (len(target), 3) displacement for each ICT expression.
 
     Target vertices farther than ``max_dist`` from the fitted ICT skin or mouth socket
@@ -313,7 +323,9 @@ def transfer(ict: IctFace, fit: FaceFit, target: np.ndarray, max_dist: float = 0
     third so nothing tears."""
     surf_faces = ict.part_faces("face", "head_neck", "mouth_socket")
     tris = triangles(surf_faces)
-    t, b, d = closest_points(target, fit.points, tris)
+    qn = nricp.vertex_normals(target, target_faces) if target_faces is not None else None
+    t, b, d = closest_points(target, fit.points, tris, query_normals=qn,
+                             nearest_k=4 if qn is None else 12)
     fall = np.clip((max_dist - d) / (max_dist / 3), 0.0, 1.0)
     s, r, _ = fit.similarity
     corners = tris[t]                              # (n, 3)
@@ -323,4 +335,41 @@ def transfer(ict: IctFace, fit: FaceFit, target: np.ndarray, max_dist: float = 0
         e = ict.expressions[ict.expression_names.index(name)]   # (N, 3) ICT frame deltas
         delta = (b[:, :, None] * e[corners]).sum(1)              # (n, 3)
         out[arkit_name(name)] = (s * delta @ r.T) * fall[:, None]
+    return out
+
+
+def relax_pinches(verts: np.ndarray, faces: np.ndarray, shapes: dict, min_edge: float = 0.0012,
+                  iterations: int = 30, region=None) -> dict:
+    """Smooth each shape's motion over 'pinch' vertices: ones with an edge shorter than
+    ``min_edge`` (the fan of tiny faces at a closed mouth corner, where upper and lower lip
+    vertices sit half a millimetre apart but take very different motion and would tear into
+    slivers). Their motion becomes the average of their neighbours'; everything else is
+    unchanged. ``region``: optional bool mask limiting which vertices may be relaxed."""
+    e = nricp.edges_of(faces)
+    ln = np.linalg.norm(verts[e[:, 0]] - verts[e[:, 1]], axis=1)
+    short = e[ln < min_edge]
+    pinch = np.zeros(len(verts), bool)
+    pinch[short.ravel()] = True
+    if region is not None:
+        pinch &= np.asarray(region, bool)
+    if not pinch.any():
+        return shapes
+    # grow by one ring so the fan's outer edge blends too
+    ring = np.zeros_like(pinch)
+    for a, b in e:
+        if pinch[a] or pinch[b]:
+            ring[a] = ring[b] = True
+    if region is not None:
+        ring &= np.asarray(region, bool)
+    nb = [[] for _ in range(len(verts))]
+    for a, b in e:
+        nb[a].append(b)
+        nb[b].append(a)
+    idx = np.nonzero(ring)[0]
+    out = {}
+    for name, d in shapes.items():
+        d = d.copy()
+        for _ in range(iterations):
+            d[idx] = np.array([d[nb[i]].mean(0) for i in idx])
+        out[name] = d
     return out

@@ -159,3 +159,26 @@ def test_eye_uv_and_lip_seam():
     got = face.mouth_interior(v, f, 0.0, -0.1)
     assert len(got) and (got >= len(fo)).all()
     assert len(got) > 0.5 * len(fi)
+
+
+def test_relax_pinches_closes_corner_slivers():
+    # a strip of quads; vertices 1 and 4 sit 0.5 mm apart but move 10 mm apart
+    v = np.array([[0, 0, 0], [0.01, 0, 0], [0.02, 0, 0], [0, 0, 0.0005], [0.01, 0, 0.0005], [0.02, 0, 0.0005],
+                  [0, 0, 0.01], [0.01, 0, 0.01], [0.02, 0, 0.01]], float)
+    f = np.array([[0, 1, 4, 3], [1, 2, 5, 4], [3, 4, 7, 6], [4, 5, 8, 7]])
+    d = np.zeros_like(v)
+    d[[3, 4, 5, 6, 7, 8], 2] = 0.01
+    out = ft.relax_pinches(v, f, {"open": d}, min_edge=0.001)["open"]
+    gap0 = abs(d[4, 2] - d[1, 2])
+    assert abs(out[4, 2] - out[1, 2]) < 0.5 * gap0
+    np.testing.assert_allclose(ft.relax_pinches(v, f, {"x": d}, min_edge=1e-5)["x"], d)   # nothing pinched
+    np.testing.assert_allclose(ft.relax_pinches(v, f, {"x": d}, region=np.zeros(9, bool))["x"], d)
+
+
+def test_mouth_interior_ignores_its_own_bent_quad():
+    pytest.importorskip("bpy")
+    from insideout.wrap import face
+    # one strongly bent quad of outer skin in front of nothing: never enclosed by itself
+    v = np.array([[-0.01, -0.09, -0.01], [0.01, -0.09, -0.01], [0.01, -0.08, 0.01], [-0.01, -0.093, 0.01]])
+    f = np.array([[0, 1, 2, 3]])
+    assert len(face.mouth_interior(v, f, 0.0, -0.1)) == 0

@@ -138,21 +138,28 @@ def _shells(faces, verts, pts):
 
 
 def _cornea_material():
+    """The clear outer shell: a wet reflection over a see-through surface. No refraction:
+    refracting through the thin shell drew rings and swirls over the iris once the eye turned."""
     m = bpy.data.materials.get("IO_Face_cornea")
     if m is not None:
         return m
     m = bpy.data.materials.new("IO_Face_cornea")
     m.use_nodes = True
-    bsdf = m.node_tree.nodes.get("Principled BSDF")
-    if bsdf:
-        bsdf.inputs["Base Color"].default_value = (1, 1, 1, 1)
-        bsdf.inputs["Roughness"].default_value = 0.0
-        bsdf.inputs["IOR"].default_value = 1.376          # cornea
-        bsdf.inputs["Transmission Weight"].default_value = 1.0
+    nt = m.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    tr = nt.nodes.new("ShaderNodeBsdfTransparent")
+    gl = nt.nodes.new("ShaderNodeBsdfGlossy")
+    gl.inputs["Roughness"].default_value = 0.02
+    fr = nt.nodes.new("ShaderNodeFresnel")
+    fr.inputs["IOR"].default_value = 1.376          # cornea
+    mix = nt.nodes.new("ShaderNodeMixShader")
+    nt.links.new(fr.outputs["Fac"], mix.inputs["Fac"])
+    nt.links.new(tr.outputs[0], mix.inputs[1])
+    nt.links.new(gl.outputs[0], mix.inputs[2])
+    nt.links.new(mix.outputs[0], out.inputs["Surface"])
     if hasattr(m, "surface_render_method"):
         m.surface_render_method = 'DITHERED'
-    if hasattr(m, "use_raytrace_refraction"):
-        m.use_raytrace_refraction = True
     m.diffuse_color = (1, 1, 1, 0.1)
     return m
 
@@ -256,8 +263,10 @@ def _hide_base_inner(body, inner):
             bpy.ops.object.modifier_move_up(modifier=MASK_NAME)
 
 
-def _ray_hits(origins, direction, tri_pts, eps=1e-6):
-    """Does a ray from each origin along ``direction`` hit any triangle (Moller-Trumbore)?"""
+def _ray_hits(origins, direction, tri_pts, eps=1e-4, own=None, tri_owner=None):
+    """Does a ray from each origin along ``direction`` hit any triangle (Moller-Trumbore)?
+    ``own`` (per origin) and ``tri_owner`` (per triangle) name faces: a ray never counts its
+    own face (a quad's centre sits off its two triangles when the quad is not flat)."""
     a, b, c = tri_pts[:, 0], tri_pts[:, 1], tri_pts[:, 2]
     e1, e2 = b - a, c - a
     p = np.cross(direction, e2)
@@ -271,11 +280,14 @@ def _ray_hits(origins, direction, tri_pts, eps=1e-6):
         q = np.cross(t0, e1)
         v = (q @ direction) * inv
         t = (q * e2).sum(1) * inv
-        hit[i] = bool((ok & (u >= 0) & (v >= 0) & (u + v <= 1) & (t > eps)).any())
+        h = ok & (u >= 0) & (v >= 0) & (u + v <= 1) & (t > eps)
+        if own is not None:
+            h &= tri_owner != own[i]
+        hit[i] = bool(h.any())
     return hit
 
 
-def mouth_interior(head_verts, head_faces, lip_z, lip_front_y, box=(0.035, 0.03, 0.006)):
+def mouth_interior(head_verts, head_faces, lip_z, lip_front_y, box=(0.035, 0.03, 0.006), jaw_delta=None):
     """Head faces (indices into ``head_faces``) that line the base mouth: behind the lip line
     and enclosed, i.e. rays from them forward, up-forward and down-forward mostly hit the head
     again. Outer skin escapes. ICT's mouth socket, teeth and tongue take their place."""
@@ -287,19 +299,38 @@ def mouth_interior(head_verts, head_faces, lip_z, lip_front_y, box=(0.035, 0.03,
     if not len(near):
         return near
     tris = ft.triangles(f)
+    owner = np.r_[np.arange(len(f)), np.nonzero(f[:, 3] >= 0)[0]] if f.shape[1] == 4 else np.arange(len(f))
     tp = hv[tris]
-    votes = np.zeros(len(near), int)
-    for d in ((0, -1, 0), (0, -1, 0.5), (0, -1, -0.5), (0.5, -1, 0), (-0.5, -1, 0)):
+    o = cen[near]
+
+    def hits(d):
         d = np.asarray(d, float) / np.linalg.norm(d)
-        votes += _ray_hits(cen[near], d, tp)
+        return _ray_hits(o, d, tp, own=near, tri_owner=owner)
+
+    forward = hits((0, -1, 0))
+    votes = forward.astype(int)
+    for d in ((0, -1, 0.5), (0, -1, -0.5), (0.5, -1, 0), (-0.5, -1, 0)):
+        votes += hits(d)
     # enclosed: backwards and sideways hit too (the back of the neck escapes backwards)
-    back = np.ones(len(near), bool)
-    for d in ((0, 1, 0), (1, 0, 0), (-1, 0, 0)):
-        back &= _ray_hits(cen[near], np.asarray(d, float), tp)
-    return near[(votes >= 4) & back]
+    back = hits((0, 1, 0)) & hits((1, 0, 0)) & hits((-1, 0, 0))
+    hide = (votes >= 4) & back
+    if jaw_delta is not None:
+        # lining that stretches as the jaw opens, as long as something in front hides it at
+        # rest (the lip corners stretch too, but they face the camera)
+        k = f.shape[1]
+        a, bb = hv, hv + jaw_delta
+        worst = np.zeros(len(near))
+        for i in range(k):
+            p_, q_ = f[near, i], f[near, (i + 1) % k]
+            q_ = np.where(q_ >= 0, q_, f[near, 0])
+            e0 = np.linalg.norm(a[np.maximum(p_, 0)] - a[np.maximum(q_, 0)], axis=1)
+            e1 = np.linalg.norm(bb[np.maximum(p_, 0)] - bb[np.maximum(q_, 0)], axis=1)
+            worst = np.maximum(worst, np.where(p_ >= 0, e1 / np.maximum(e0, 1e-6), 0))
+        hide |= (worst > 3.0) & forward
+    return near[hide]
 
 
-def _hide_mouth(body, idx, head_faces, head_verts, anchors):
+def _hide_mouth(body, idx, head_faces, head_verts, anchors, jaw_delta=None):
     """The base head has its own mouth bag behind the lips. It cannot follow ICT's jaw (it
     stretched into pale 'fangs'), so it gets a see-through material and ICT's mouth socket,
     teeth and tongue show instead. The lips and their corners stay as they are."""
@@ -307,7 +338,7 @@ def _hide_mouth(body, idx, head_faces, head_verts, anchors):
     lip_z = float(anchors["teeth"][2])
     mid = (np.abs(hv[:, 0]) < 0.005) & (np.abs(hv[:, 2] - lip_z) < 0.02)
     front = float(hv[mid, 1].min()) if mid.any() else float(hv[:, 1].min())
-    seam = mouth_interior(hv, head_faces, lip_z, front)
+    seam = mouth_interior(hv, head_faces, lip_z, front, jaw_delta=jaw_delta)
     if not len(seam):
         return 0
     me = body.data
@@ -409,7 +440,10 @@ def build(rig, ict=None):
     h = head(verts)
     idx = h.vertices
     fit = ft.fit_face(ict, verts[idx], h.faces, h.anchors)
-    shapes = ft.transfer(ict, fit, verts[idx])
+    shapes = ft.transfer(ict, fit, verts[idx], target_faces=h.faces)
+    hv = verts[idx]
+    mouth = (np.abs(hv[:, 0]) < 0.04) & (np.abs(hv[:, 2] - h.anchors["teeth"][2]) < 0.03)
+    shapes = ft.relax_pinches(hv, h.faces, shapes, region=mouth)
     # body keys: basis = current body, each expression only on the head
     basis = _basis(body)
     basis.data.foreach_set("co", verts.astype(np.float32).ravel())
@@ -419,7 +453,7 @@ def build(rig, ict=None):
         _set_key(body, name, co)
     _hide_base_inner(body, h.inner)
     if shapes:
-        _hide_mouth(body, idx, h.faces, verts[idx], h.anchors)
+        _hide_mouth(body, idx, h.faces, verts[idx], h.anchors, shapes.get("jawOpen"))
     parts, pidx = _parts_mesh(rig, ict, fit)
     s, r, _ = fit.similarity
     _basis(parts)
