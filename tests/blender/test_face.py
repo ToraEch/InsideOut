@@ -60,10 +60,11 @@ def test_build_face_shapes(ict):
     assert bpy.data.materials["IO_Face_eyeball_l"].get("io_eye")
     # the base mouth lining is see-through (ICT's socket shows), and only that
     slot = body.data.materials.find(face.SEAM_MATERIAL)
-    assert slot >= 0
+    lining = body.data.materials.find(face.LINING_MATERIAL)
+    assert slot >= 0 and lining >= 0
     mi = np.empty(len(body.data.polygons), np.int32)
     body.data.polygons.foreach_get("material_index", mi)
-    assert 50 <= (mi == slot).sum() < 1500
+    assert 50 <= (mi == slot).sum() + (mi == lining).sum() < 1500 and (mi == lining).sum() > 0
     assert parts.data.materials.find("IO_Face_cornea") >= 0
     assert {g.name for g in parts.vertex_groups} == {"head", "eye.L", "eye.R"}
     kb = parts.data.shape_keys.key_blocks["jawOpen"]

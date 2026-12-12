@@ -77,10 +77,10 @@ def _material(name, colour, rough):
 def _eye_material(name):
     """Sclera, limbus, iris and pupil from the IO_Eye projection (radius 0.5 = the eye's equator)."""
     m = bpy.data.materials.get(name)
-    if m is not None and m.get("io_eye"):
+    if m is not None and m.get("io_eye") == 2:
         return m
     m = m or bpy.data.materials.new(name)
-    m["io_eye"] = True
+    m["io_eye"] = 2      # version: rebuilt when older
     m.use_nodes = True
     nt = m.node_tree
     nt.nodes.clear()
@@ -116,10 +116,11 @@ def _eye_material(name):
     links.new(ramp.outputs["Color"], mix.inputs[6])
     links.new(noise.outputs["Color"], mix.inputs[7])
     links.new(mix.outputs[2], bsdf.inputs["Base Color"])
-    bsdf.inputs["Roughness"].default_value = 0.05
-    for k in ("Coat Weight",):
+    # matte: the clear cornea shell gives the wet shine; a glossy iris under it drew rings
+    bsdf.inputs["Roughness"].default_value = 0.4
+    for k in ("Coat Weight", "Specular IOR Level"):
         if k in bsdf.inputs:
-            bsdf.inputs[k].default_value = 1.0
+            bsdf.inputs[k].default_value = 0.0
     links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
     m.diffuse_color = (0.9, 0.88, 0.86, 1)
     return m
@@ -330,6 +331,30 @@ def mouth_interior(head_verts, head_faces, lip_z, lip_front_y, box=(0.035, 0.03,
     return near[hide]
 
 
+LINING_MATERIAL = "IO_MouthLining"
+LINING_OPAQUE = 0.009   # metres behind the lip front kept as opaque lining
+
+
+def _seam_material(name, kind):
+    mat = bpy.data.materials.new(name)
+    mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    if kind == "clear":
+        sh = nt.nodes.new("ShaderNodeBsdfTransparent")
+        if hasattr(mat, "surface_render_method"):
+            mat.surface_render_method = 'DITHERED'
+        mat.diffuse_color = (0, 0, 0, 0)
+    else:
+        sh = nt.nodes.new("ShaderNodeBsdfPrincipled")
+        sh.inputs["Base Color"].default_value = PART_LOOK["mouth_socket"][0]
+        sh.inputs["Roughness"].default_value = 0.25
+        mat.diffuse_color = PART_LOOK["mouth_socket"][0]
+    nt.links.new(sh.outputs[0], out.inputs["Surface"])
+    return mat
+
+
 def _hide_mouth(body, idx, head_faces, head_verts, anchors, jaw_delta=None):
     """The base head has its own mouth bag behind the lips. It cannot follow ICT's jaw (it
     stretched into pale 'fangs'), so it gets a see-through material and ICT's mouth socket,
@@ -342,31 +367,32 @@ def _hide_mouth(body, idx, head_faces, head_verts, anchors, jaw_delta=None):
     if not len(seam):
         return 0
     me = body.data
-    mat = bpy.data.materials.get(SEAM_MATERIAL)
-    if mat is None:
-        mat = bpy.data.materials.new(SEAM_MATERIAL)
-        mat.use_nodes = True
-        nt = mat.node_tree
-        nt.nodes.clear()
-        out = nt.nodes.new("ShaderNodeOutputMaterial")
-        tr = nt.nodes.new("ShaderNodeBsdfTransparent")
-        nt.links.new(tr.outputs[0], out.inputs["Surface"])
-        if hasattr(mat, "surface_render_method"):
-            mat.surface_render_method = 'DITHERED'
-        mat.diffuse_color = (0, 0, 0, 0)
-    slot = me.materials.find(SEAM_MATERIAL)
-    if slot < 0:
-        me.materials.append(mat)
-        slot = len(me.materials) - 1
-    # head faces back to body polygons, matched by vertex sets
-    key = {tuple(sorted(int(x) for x in idx[r[r >= 0]])): None for r in np.asarray(head_faces)[seam]}
+    f = np.asarray(head_faces)
+    cen = np.array([hv[r[r >= 0]].mean(0) for r in f[seam]])
+    # the lining just behind the lips stays as dark wet mouth (it bridges the inner lip to
+    # ICT's socket, which left a black stair-stepped gap when see-through); deeper lining,
+    # in front of the teeth and tongue, is see-through
+    near_lip = (cen[:, 1] - front) < LINING_OPAQUE
+    slots = {}
+    for kind, sel in (("clear", ~near_lip), ("lining", near_lip)):
+        if not sel.any():
+            continue
+        name = SEAM_MATERIAL if kind == "clear" else LINING_MATERIAL
+        mat = bpy.data.materials.get(name) or _seam_material(name, kind)
+        slot = me.materials.find(name)
+        if slot < 0:
+            me.materials.append(mat)
+            slot = len(me.materials) - 1
+        slots[kind] = (slot, {tuple(sorted(int(x) for x in idx[r[r >= 0]])) for r in f[seam][sel]})
     mi = np.empty(len(me.polygons), np.int32)
     me.polygons.foreach_get("material_index", mi)
     n = 0
     for p in me.polygons:
-        if tuple(sorted(p.vertices)) in key:
-            mi[p.index] = slot
-            n += 1
+        k = tuple(sorted(p.vertices))
+        for slot, keys in slots.values():
+            if k in keys:
+                mi[p.index] = slot
+                n += 1
     me.polygons.foreach_set("material_index", mi)
     me.update()
     return n

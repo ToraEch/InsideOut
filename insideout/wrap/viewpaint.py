@@ -29,7 +29,7 @@ DEFAULT_PROMPT = ("photograph of a person's head with a completely bald scalp, b
                   "realistic skin with pores, fine freckles and natural colour variation, natural lip colour, "
                   "flat even overcast lighting, no shadows, no shine, neutral expression, plain grey background")
 DEFAULT_NEGATIVE = ("scalp hair, hairstyle, stubble, beard, buzz cut, hat, glasses, makeup, clothing, turtleneck, "
-                    "shirt, collar, scarf, jewellery, harsh shadows, "
+                    "shirt, collar, scarf, jewellery, scars, scratches, lines, shaved hair shadow, harsh shadows, "
                     "specular highlights, rim light, "
                     "coloured light, text, watermark, cartoon, painting, blurry, extra face")
 # The model knows faces too well: views that look at the back or top of a head still get a face
@@ -234,6 +234,7 @@ def bake(rig, job: Job, res: int, name: str, keep_tone: bool = False, shipping: 
         raise ValueError("no painted views to bake")
     albedo = ts.skin_albedo(ts.SPEC["melanin"].default[0], ts.SPEC["blood"].default[0]) if keep_tone else None
     b = vp.bake_tile(job.points, job.tris, job.corner, job.uv, job.tile, res, painted, albedo=albedo)
+    _fade_lids(rig, job, b)
     st = _stack(rig)
     safe = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in name)
     path = ts.udim_path(job.folder, rig.name, f"{LAYER_MAP}_{safe}")
@@ -254,6 +255,27 @@ def bake(rig, job: Job, res: int, name: str, keep_tone: bool = False, shipping: 
     with open(os.path.join(job.folder, "bake.json"), "w") as f:
         json.dump(dict(layer=name, source=path, coverage=b.coverage, res=res, keep_tone=keep_tone), f, indent=1)
     return b, path
+
+
+def _fade_lids(rig, job, b, radius: float = 0.016):
+    """On the head tile, fade painted detail out over the eyelids: the views paint lashes
+    there, which smear into ridges once the lids close (the lashes come from the groom)."""
+    if job.tile != udim.TILES["head"]:
+        return
+    try:
+        from ..base import builder
+        from . import face
+        verts, _, _ = builder.evaluate(rig.insideout)
+        anchors = face.head(verts).anchors
+    except (ValueError, FileNotFoundError):
+        return
+    shift = job.points.mean(0) - verts.mean(0)
+    pos = b.texels.pos
+    lid = np.zeros(pos.shape[:2])
+    for e in ("eye_l", "eye_r"):
+        d = np.linalg.norm(pos - (np.asarray(anchors[e]) + shift), axis=-1)
+        lid = np.maximum(lid, np.clip(1 - (d - 0.6 * radius) / (0.4 * radius), 0, 1))
+    b.detail[:] = 1.0 + (b.detail - 1.0) * (1.0 - lid[..., None])
 
 
 def _sidecar(folder):

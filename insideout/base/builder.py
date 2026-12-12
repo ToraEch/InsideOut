@@ -244,6 +244,9 @@ def create_character(context, name: str = "Character", location=(0.0, 0.0, 0.0))
     mod = body.modifiers.new("Armature", 'ARMATURE')
     mod.object = rig
     mod.use_deform_preserve_volume = False  # kept off: measured worse on film rigs
+    sub = body.modifiers.new("Subdivision", 'SUBSURF')   # the 13k base reads as facets in close-ups
+    sub.levels, sub.render_levels = 0, 2
+    sub.uv_smooth = 'PRESERVE_BOUNDARIES'
     _skin(body)
     char.body = body
     arm.show_names = False
