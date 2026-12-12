@@ -15,6 +15,12 @@ on:
         description: Actions per session
         default: "300"
 
+# Back-to-back merges: the newest main commit replaces the older nightly run still going.
+# Scheduled and hand-started runs each get their own group.
+concurrency:
+  group: nightly-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
 env:
   ANNY_VERSION: "0.6.2"
   ICT_COMMIT: "da5f95a607f5e6b37755b38d3385d7f2853732e5"
