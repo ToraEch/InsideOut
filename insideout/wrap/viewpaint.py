@@ -118,13 +118,15 @@ def _load_png(path: str) -> np.ndarray:
     return px.reshape(h, w, 4)[::-1, :, :3].astype(float)
 
 
-def _save_exr(arr: np.ndarray, path: str):
+def _save_exr(arr: np.ndarray, path: str, data: bool = False):
+    """``data``: raw values (Non-Color), e.g. heights; otherwise ACEScg colour."""
     h, w = arr.shape[:2]
     rgba = np.ones((h, w, 4), np.float32)
     rgba[..., :3] = arr[..., :3]
     im = bpy.data.images.new("io_vp_exr", w, h, alpha=False, float_buffer=True)
     try:
-        im.colorspace_settings.name = ts.ACESCG if ts.ACESCG in _colorspaces() else 'Linear Rec.709'
+        im.colorspace_settings.name = (ts.RAW if data else
+                                       ts.ACESCG if ts.ACESCG in _colorspaces() else 'Linear Rec.709')
         im.pixels.foreach_set(rgba[::-1].ravel())
         im.use_half_precision = True
         im.update()  # see textures.save_textures: the format only sticks once the buffer exists

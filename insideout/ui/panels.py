@@ -385,6 +385,12 @@ class IO_PT_skin(bpy.types.Panel):
 
     def _draw_viewpaint(self, context, layout):
         g, s = context.scene.insideout_gen, context.scene.insideout_viewpaint
+        header, body = layout.panel("io_micro", default_closed=True)
+        header.label(text="Micro-detail", icon='MOD_DISPLACE')
+        if body:
+            wrap(body, context, "Pores and the fine wrinkle network, in real millimetres, into displacement "
+                 "and cavity. Largest pores on the nose and cheeks; none on the lips.")
+            body.operator("insideout.micro_detail", icon='MOD_DISPLACE')
         header, body = layout.panel("io_skin_viewpaint", default_closed=True)
         header.label(text="Paint from views (AI)", icon='CAMERA_DATA')
         if not body:
