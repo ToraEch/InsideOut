@@ -83,3 +83,36 @@ def test_bad_target_is_refused():
     bpy.context.scene.collection.objects.link(obj)
     with pytest.raises(ValueError):
         body_fit.fit(rig, obj)
+
+
+def test_fit_matches_a_posed_target():
+    from insideout.base import builder
+    from insideout.core import pose_fit as pf
+    from insideout.wrap import body_fit
+    rig = _char("HeroB")
+    b = builder.base()
+    p = {"weight": 0.75, "muscle": 0.7}
+    v = b.rest_vertices(p, {}, symmetric=True)
+    heads, _ = b.rest_bones(p, {}, symmetric=True)
+    lab = b.bone_labels
+    G = pf.bone_transforms(heads, b.arrays["bone_parents"],
+                           {lab.index("upperarm01.L"): np.array([0.0, 0.35, 0.0]),
+                            lab.index("lowerleg01.R"): np.array([0.3, 0.0, 0.0])})
+    v = pf.pose(v, pf.skin_matrices(G, *b.skin()))
+    me = builder._build_mesh("PosedTarget", v)
+    obj = bpy.data.objects.new("PosedTarget", me)
+    bpy.context.scene.collection.objects.link(obj)
+    bpy.context.view_layer.update()
+    plain = body_fit.fit(rig, obj, iterations=5, detail=False, pose=False)
+    rep = body_fit.fit(rig, obj, iterations=5, detail=True, pose=True)
+    assert rep["posed"], rep
+    assert rep["slider_rms_mm"] < 0.6 * plain["slider_rms_mm"], (rep, plain)
+    assert rep["pose_deg"]["upperarm01.L"] > 10.0, rep["pose_deg"]
+    assert abs(rig.insideout.params["weight"].uni - 0.75) < 0.15
+    # the detail key stays in the rest pose: no arm-sized offsets
+    keys = rig.insideout.body.data.shape_keys.key_blocks
+    n = len(rig.insideout.body.data.vertices)
+    a, k = np.empty(n * 3, np.float32), np.empty(n * 3, np.float32)
+    keys[0].data.foreach_get("co", a)
+    keys[body_fit.FIT_KEY].data.foreach_get("co", k)
+    assert np.percentile(np.linalg.norm((k - a).reshape(-1, 3), axis=1), 99) < 0.02

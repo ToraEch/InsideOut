@@ -6,8 +6,11 @@ an ordinary editable character, then non-rigid ICP takes the rest of the way and
 difference is stored as the shape key ``IO_Fit`` (value 1). Moving sliders afterwards
 keeps the fit detail on top, like any other shape key.
 
-The target must stand roughly in the base's A-pose, facing -Y, feet near the floor
-of the character's own space."""
+With ``pose`` on (the default), core.pose_fit first turns the base's shoulders, elbows,
+wrists, hips, knees, spine and neck to the target's pose; the sliders and detail are
+then fitted in that pose and the detail is taken back to the rest pose, so a scan with
+arms down or a bent knee still fits. The target should face -Y with its feet near the
+floor of the character's own space."""
 import time
 
 import bpy
@@ -16,6 +19,7 @@ import numpy as np
 from ..base import builder
 from ..core import body_fit
 from ..core import face_transfer as ft
+from ..core import pose_fit
 
 FIT_KEY = "IO_Fit"
 
@@ -70,7 +74,27 @@ def _set_fit_key(body, offsets):
     return kb
 
 
-def fit(rig, target, iterations: int = 10, detail: bool = True, keep_sliders: bool = False):
+def _posed_fit(b, phen, local, sym, tv, tf, use, iterations):
+    """Pose the base at the starting sliders onto ``tv`` (joints and placement), then fit
+    the sliders in that pose; one more pose/shape round if it helps."""
+    pp, pl = phen or {}, local or {}
+    best, best_pf = None, None
+    for _ in range(2):
+        rest = b.rest_vertices(pp, pl, symmetric=sym)
+        heads, _ = b.rest_bones(pp, pl, symmetric=sym)
+        pf = pose_fit.fit_pose(rest, heads, b.arrays["bone_parents"], b.bone_labels, b.skin(), tv, tf, use=use)
+        if not np.isfinite(pf.rms):
+            break
+        sf = body_fit.fit_sliders(b, tv, tf, pp or None, pl or None, iterations=iterations, use=use,
+                                  symmetric=sym, matrices=pf.matrices)
+        if best is not None and not sf.rms < 0.95 * best.rms:
+            break
+        best, best_pf = sf, pf
+        pp, pl = sf.phenotypes, sf.local_changes
+    return best, best_pf
+
+
+def fit(rig, target, iterations: int = 10, detail: bool = True, keep_sliders: bool = False, pose: bool = True):
     """Fit ``rig``'s body to ``target`` (a mesh object). Returns a short report."""
     from ..ui.ops import _set_values
 
@@ -90,8 +114,17 @@ def fit(rig, target, iterations: int = 10, detail: bool = True, keep_sliders: bo
     use[skin] = True
     phen, local = builder.parameters(char) if keep_sliders else (None, None)
     start = _start(rig, tv, use)
+    sym = bool(char.symmetric)
     sf = body_fit.fit_sliders(b, tv, tf, phen, local, iterations=iterations, use=use,
-                              symmetric=bool(char.symmetric), shift=start)
+                              symmetric=sym, shift=start)
+    pf = None
+    if pose:
+        # the same fit with the joints (and placement) turned to the target's pose first;
+        # kept when it comes closer, so a target already in the A-pose loses nothing
+        sp, p = _posed_fit(b, phen, local, sym, tv - start, tf, use, iterations)
+        if sp is not None and (not np.isfinite(sf.rms) or sp.rms < sf.rms):
+            sp.shift = sp.shift + start
+            sf, pf, tv = sp, p, tv - start
     if not np.isfinite(sf.rms):
         raise ValueError("the target is too far from the body shape; is it in the A-pose, facing -Y?")
     old_key = body.data.shape_keys.key_blocks.get(FIT_KEY) if body.data.shape_keys else None
@@ -100,11 +133,15 @@ def fit(rig, target, iterations: int = 10, detail: bool = True, keep_sliders: bo
     values = dict(sf.phenotypes)
     values.update({lab: sf.local_changes.get(lab, 0.0) for lab in b.local_change_labels})
     _set_values(rig, values)
-    rep = dict(slider_rms_mm=sf.rms * 1000.0, detail_mm=None, shift=sf.shift.tolist())
+    rep = dict(slider_rms_mm=sf.rms * 1000.0, detail_mm=None, shift=sf.shift.tolist(),
+               posed=pf is not None,
+               pose_deg={k: float(np.degrees(np.linalg.norm(r))) for k, r in pf.rotations.items()} if pf else {})
     if detail:
         fixed = np.ones(b.vertex_count, bool)
         fixed[skin] = False
         off, res = body_fit.fit_detail(sf.vertices, b.faces(), tv, tf, fixed=fixed)
+        if pf is not None:                               # back to the rest pose
+            off = pose_fit.unpose(off, pf.matrices)
         _set_fit_key(body, off)
         rep["detail_mm"] = res * 1000.0
     rep["seconds"] = time.perf_counter() - t0
@@ -120,6 +157,8 @@ class IO_OT_body_fit(bpy.types.Operator):
     detail: bpy.props.BoolProperty(name="Fit Detail", default=True,
                                    description="Store what the sliders can't reach as the IO_Fit shape key")
     keep_sliders: bpy.props.BoolProperty(name="Start from Current Sliders", default=False)
+    pose: bpy.props.BoolProperty(name="Match Pose", default=True,
+                                 description="Turn the base's joints to the target's pose before fitting the shape")
 
     @classmethod
     def poll(cls, context):
@@ -129,11 +168,12 @@ class IO_OT_body_fit(bpy.types.Operator):
     def execute(self, context):
         rig = builder.active_character(context)
         try:
-            rep = fit(rig, rig.insideout.fit_target, detail=self.detail, keep_sliders=self.keep_sliders)
+            rep = fit(rig, rig.insideout.fit_target, detail=self.detail, keep_sliders=self.keep_sliders,
+                      pose=self.pose)
         except ValueError as e:
             self.report({'ERROR'}, f"Fit failed: {e}")
             return {'CANCELLED'}
-        msg = f"Sliders within {rep['slider_rms_mm']:.1f} mm"
+        msg = ("Pose matched, sliders" if rep["posed"] else "Sliders") + f" within {rep['slider_rms_mm']:.1f} mm"
         if rep["detail_mm"] is not None:
             msg += f", detail within {rep['detail_mm']:.1f} mm"
         self.report({'INFO'}, msg + f" ({rep['seconds']:.0f} s)")
