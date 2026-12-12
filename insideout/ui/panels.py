@@ -417,6 +417,7 @@ class IO_PT_skin(bpy.types.Panel):
         row = body.row(align=True)
         row.operator("insideout.viewpaint_guides", icon='MOD_WIREFRAME')
         row.operator("insideout.viewpaint_bake", icon='TEXTURE')
+        body.operator("insideout.split_pigments", icon='NODE_MATERIAL')
         if s.status:
             wrap(body, context, s.status, icon='INFO')
 

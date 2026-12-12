@@ -244,6 +244,9 @@ def _skin_colour(nt, rig, melanin, blood, detail, x, y):
     return col
 
 
+CAVITY_COLOUR = 0.5   # how much of the cavity map darkens the skin colour
+
+
 def build(rig, body=None):
     """Create (or refresh) the images and the skin material, and assign it to the body."""
     body = body or getattr(rig.insideout, "body", None)
@@ -274,19 +277,39 @@ def build(rig, body=None):
     bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
     bsdf.location = (1200, 400)
     bsdf.subsurface_method = 'RANDOM_WALK_SKIN'
-    _link(nt, colour, bsdf.inputs["Base Color"])
+    # cavity darkens the colour a little and takes most of the shine out of pores and creases
+    cav = nt.nodes.new("ShaderNodeMix")
+    cav.data_type = 'RGBA'
+    cav.blend_type = 'MULTIPLY'
+    cav.inputs["Factor"].default_value = CAVITY_COLOUR
+    cav.label = "Cavity"
+    cav.location = (900, 700)
+    _link(nt, colour, cav.inputs["A"])
+    _link(nt, outs["cavity"], cav.inputs["B"])
+    _link(nt, cav.outputs["Result"], bsdf.inputs["Base Color"])
     bsdf.inputs["Subsurface Weight"].default_value = 1.0
     rad = _vmath(nt, 'SCALE', (1.0, 0.35, 0.2), None, 1000, 0)
     _link(nt, outs["sss_radius"], rad.node.inputs["Scale"])
     _link(nt, rad, bsdf.inputs["Subsurface Radius"])
     bsdf.inputs["Subsurface Scale"].default_value = 0.01
     _link(nt, outs["roughness"], bsdf.inputs["Roughness"])
-    _link(nt, outs["specular"], bsdf.inputs["Specular IOR Level"])
-    nm = nt.nodes.new("ShaderNodeNormalMap")
-    nm.uv_map = builder.UDIM_UV
-    nm.location = (1000, -300)
-    _link(nt, outs["normal"], nm.inputs["Color"])
-    _link(nt, nm.outputs["Normal"], bsdf.inputs["Normal"])
+    spec = _math(nt, 'MULTIPLY', outs["specular"], outs["cavity"], 1000, 200)
+    _link(nt, spec, bsdf.inputs["Specular IOR Level"])
+    # A Normal Map node on the BSDF replaces the bump that material displacement gives, so
+    # micro-detail vanished under a flat default normal map. Use one only when a normal map
+    # was painted, and then bump the displacement on top of it explicitly.
+    has_normal = "normal" in images or any(la.enabled and la.kind != "PROCEDURAL" for la in st.for_map("normal"))
+    if has_normal:
+        nm = nt.nodes.new("ShaderNodeNormalMap")
+        nm.uv_map = builder.UDIM_UV
+        nm.location = (800, -300)
+        _link(nt, outs["normal"], nm.inputs["Color"])
+        bump = nt.nodes.new("ShaderNodeBump")
+        bump.location = (1000, -300)
+        bump.inputs["Distance"].default_value = 1.0          # heights are metres
+        _link(nt, outs["displacement"], bump.inputs["Height"])
+        _link(nt, nm.outputs["Normal"], bump.inputs["Normal"])
+        _link(nt, bump.outputs["Normal"], bsdf.inputs["Normal"])
     disp = nt.nodes.new("ShaderNodeDisplacement")
     disp.location = (1200, -400)
     disp.inputs["Midlevel"].default_value = 0.0
@@ -297,7 +320,8 @@ def build(rig, body=None):
     _link(nt, bsdf.outputs["BSDF"], out.inputs["Surface"])
     _link(nt, disp.outputs["Displacement"], out.inputs["Displacement"])
     try:
-        mat.displacement_method = 'BOTH'
+        # with the explicit bump node, the output's own bump would count the detail twice
+        mat.displacement_method = 'DISPLACEMENT' if has_normal else 'BOTH'
     except (AttributeError, TypeError):
         pass
     mat["insideout_texstack"] = True

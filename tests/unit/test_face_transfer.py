@@ -182,3 +182,26 @@ def test_mouth_interior_ignores_its_own_bent_quad():
     v = np.array([[-0.01, -0.09, -0.01], [0.01, -0.09, -0.01], [0.01, -0.08, 0.01], [-0.01, -0.093, 0.01]])
     f = np.array([[0, 1, 2, 3]])
     assert len(face.mouth_interior(v, f, 0.0, -0.1)) == 0
+
+
+def test_opening_centre_finds_the_pupil_hole():
+    # a UV sphere facing -Y with a hole cut off-centre at the front
+    n_lat, n_lon = 24, 48
+    th = np.linspace(0, np.pi, n_lat + 1)
+    ph = np.linspace(0, 2 * np.pi, n_lon, endpoint=False)
+    T, P = np.meshgrid(th, ph, indexing="ij")
+    pts = np.stack([np.sin(T) * np.cos(P), -np.cos(T), np.sin(T) * np.sin(P)], -1).reshape(-1, 3) * 0.012
+    quads = []
+    for i in range(n_lat):
+        for j in range(n_lon):
+            a, b = i * n_lon + j, i * n_lon + (j + 1) % n_lon
+            quads.append([a, b, b + n_lon, a + n_lon])
+    quads = np.array(quads)
+    hole_at = np.array([0.003, -0.0116, 0.0])
+    keep = np.linalg.norm(pts[quads].mean(1) - hole_at, axis=1) > 0.0025
+    c = ft.opening_centre(pts, quads[keep], np.zeros(3))
+    assert c is not None and np.linalg.norm(c[[0, 2]] - hole_at[[0, 2]]) < 0.0008, c
+    assert ft.opening_centre(pts, quads, np.zeros(3)) is None          # closed: no hole
+    tris = np.full((len(quads[keep]), 4), -1)
+    tris[:, :3] = quads[keep][:, :3]                                    # -1 padded rows work too
+    assert ft.opening_centre(pts, tris, np.zeros(3)) is not None

@@ -18,7 +18,7 @@ def test_operators_registered():
                "floating_editor", "workspace_open", "lookdev_rebuild", "lookdev_apply", "groom_build",
                "texture_pass", "gen_texture", "gen_refresh", "viewpaint", "viewpaint_bake", "viewpaint_guides",
                "face_build", "face_reset", "body_fit", "body_fit_clear",
-               "corrective_add", "correctives_solve", "micro_detail"):
+               "corrective_add", "correctives_solve", "micro_detail", "split_pigments"):
         assert hasattr(bpy.ops.insideout, op), op
 
 

@@ -373,3 +373,38 @@ def relax_pinches(verts: np.ndarray, faces: np.ndarray, shapes: dict, min_edge: 
             d[idx] = np.array([d[nb[i]].mean(0) for i in idx])
         out[name] = d
     return out
+
+
+def opening_centre(points: np.ndarray, faces: np.ndarray, centre, front=(0.0, -1.0, 0.0)) -> np.ndarray | None:
+    """Centre of a hole at the front of a closed-ish shell (the ICT eyeball's pupil opening):
+    the mean of its boundary vertices that lie well in front of ``centre``. ``faces``: rows of
+    vertex indices into ``points``, -1 padded. None when the front has no hole."""
+    f = np.asarray(faces)
+    k = f.shape[1]
+    edges = []
+    for i in range(k):
+        a, b = f[:, i], f[:, (i + 1) % k]
+        # a padded row closes back to its first vertex
+        b = np.where(b < 0, f[:, 0], b)
+        ok = (a >= 0) & (b >= 0) & (a != b)
+        edges.append(np.sort(np.stack([a[ok], b[ok]], 1), 1))
+    e = np.concatenate(edges)
+    if not len(e):
+        return None
+    uniq, count = np.unique(e, axis=0, return_counts=True)
+    be = uniq[count == 1]
+    if not len(be):
+        return None
+    p = np.asarray(points, float)
+    c = np.asarray(centre, float)
+    used = np.unique(f[f >= 0])
+    r = np.linalg.norm(p[used] - c, axis=1).mean()
+    mid = p[be].mean(1)
+    ahead = (mid - c) @ np.asarray(front, float) > 0.5 * r
+    if not ahead.any():
+        return None
+    # edge midpoints weighted by length: uneven vertex spacing round the hole does not pull it
+    w = np.linalg.norm(p[be[ahead, 0]] - p[be[ahead, 1]], axis=1)
+    if w.sum() < 0.1 * r:                 # unwelded seams and poles are not an opening
+        return None
+    return (mid[ahead] * w[:, None]).sum(0) / w.sum()
