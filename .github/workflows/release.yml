@@ -1,0 +1,62 @@
+name: Release
+
+# Push a tag like v0.4.0 to build the extension with the baked base data and publish it
+# as a GitHub release asset: insideout-<version>.zip plus insideout-<version>.zip.sha256.
+# The Orrun FX components window installs the latest release's insideout-*.zip.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  ANNY_VERSION: "0.6.2"
+  ICT_COMMIT: "da5f95a607f5e6b37755b38d3385d7f2853732e5"
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: insideout/data/anny_base.npz
+          key: anny-base-${{ env.ANNY_VERSION }}-${{ hashFiles('tools/bake_anny_base.py') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        name: Bake the Anny base
+        env:
+          ANNY_CACHE_DIR: ${{ runner.temp }}/anny-cache
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install "anny==${ANNY_VERSION}"
+          python tools/bake_anny_base.py --out insideout/data/anny_base.npz
+      - id: ict-cache
+        uses: actions/cache@v4
+        with:
+          path: insideout/data/ict_face.npz
+          key: ict-face-${{ env.ICT_COMMIT }}-${{ hashFiles('tools/bake_ict_face.py') }}
+      - if: steps.ict-cache.outputs.cache-hit != 'true'
+        name: Bake the ICT face (MIT)
+        run: |
+          git clone -q https://github.com/USC-ICT/ICT-FaceKit "${{ runner.temp }}/ict"
+          git -C "${{ runner.temp }}/ict" checkout -q "${ICT_COMMIT}"
+          pip install numpy
+          python tools/bake_ict_face.py "${{ runner.temp }}/ict" --out insideout/data/ict_face.npz
+      - name: Check the tag matches the manifest version
+        run: |
+          v=$(python -c "import tomllib;print(tomllib.load(open('insideout/blender_manifest.toml','rb'))['version'])")
+          test "v$v" = "${GITHUB_REF_NAME}" || { echo "tag ${GITHUB_REF_NAME} != manifest v$v"; exit 1; }
+      - name: Build
+        run: |
+          python tools/build_extension.py --out dist
+          cd dist && for z in *.zip; do sha256sum "$z" > "$z.sha256"; done
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${GITHUB_REF_NAME}" dist/*.zip dist/*.sha256 --title "InsideOut ${GITHUB_REF_NAME}" --generate-notes

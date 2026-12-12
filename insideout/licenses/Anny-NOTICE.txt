@@ -1,0 +1,4 @@
+insideout/data/anny_base.npz is baked by tools/bake_anny_base.py from Anny 0.6.2
+(NAVER LABS Europe, https://github.com/naver/anny), whose code is licensed under the
+Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0) and whose MakeHuman /
+MPFB2 shape data are CC0 1.0. No SMPL or SMPL-X data (non-commercial) are used.
