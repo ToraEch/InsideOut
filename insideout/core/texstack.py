@@ -48,7 +48,7 @@ MAP_IDS = tuple(m.id for m in MAPS)
 SPEC = {m.id: m for m in MAPS}
 
 # layer kinds, bottom to top (plan: procedural, sculpt bake, AI view painting, hand paint, wear)
-KINDS = ("PROCEDURAL", "SCULPT_BAKE", "AI_PAINT", "HAND_PAINT", "WEAR")
+KINDS = ("PROCEDURAL", "MICRO_DETAIL", "SCULPT_BAKE", "AI_PAINT", "HAND_PAINT", "WEAR")
 BLENDS = ("MIX", "MULTIPLY", "ADD", "OVERLAY")
 
 

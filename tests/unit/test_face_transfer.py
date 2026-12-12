@@ -109,9 +109,13 @@ def test_fit_and_transfer_on_the_base_head(fitted):
     assert h.anchors["eye_l"][0] > 0 > h.anchors["eye_r"][0]
     assert 0.9 < fit.similarity[0] < 1.1            # ICT's head is about the base head's size
     assert fit.residual < 0.001
-    # eyeballs stay round after fitting (rigid parts)
+    # eyeballs stay round (rigid, uniformly scaled) and take the base eyeball's size and front
     sl = ict.part("eyeball_l")
-    np.testing.assert_allclose(np.ptp(fit.points[sl], 0), np.ptp(ict.neutral[sl], 0) * 1.0, rtol=0.05)
+    k = fit.part_scale["eyeball_l"]
+    np.testing.assert_allclose(np.ptp(fit.points[sl], 0), np.ptp(ict.neutral[sl], 0) * k, rtol=0.05)
+    p = fit.points[sl]
+    assert np.linalg.norm(p - p.mean(0), axis=1).mean() == pytest.approx(h.anchors["eye_l_radius"], rel=1e-6)
+    assert p[:, 1].min() == pytest.approx(h.anchors["eye_l_front"], abs=1e-9)
     shapes = ft.transfer(ict, fit, v[h.vertices], names=["jawOpen", "eyeBlink_L", "mouthSmile_R"])
     assert set(shapes) == {"jawOpen", "eyeBlinkLeft", "mouthSmileRight"}
     hv = v[h.vertices]
@@ -124,3 +128,57 @@ def test_fit_and_transfer_on_the_base_head(fitted):
     # the back of the skull does not move
     back = hv[:, 1] > hv[:, 1].max() - 0.03
     assert jaw[back].max() == 0.0
+
+
+def test_eye_uv_and_lip_seam():
+    from insideout.core import face_transfer as _  # noqa: F401  (keeps the import order of the module)
+    pytest.importorskip("bpy")
+    from insideout.wrap import face
+    # a unit sphere: the front pole maps to the centre, the equator to radius 0.5
+    th = np.linspace(0, np.pi, 30)
+    ph = np.linspace(0, 2 * np.pi, 30)
+    T, P = np.meshgrid(th, ph)
+    pts = np.stack([np.sin(T) * np.cos(P), -np.cos(T), np.sin(T) * np.sin(P)], -1).reshape(-1, 3)
+    uv = face.eye_uv(pts, np.zeros(3), 1.0)
+    r = np.linalg.norm(uv - 0.5, axis=1)
+    front = pts[:, 1] < -0.999
+    assert np.allclose(r[front], 0, atol=1e-6)
+    assert (r <= 0.5 + 1e-9).all() and np.allclose(r[pts[:, 1] > 0.01], 0.5)
+    # mouth lining: an enclosed bag behind the lips is found, the outer skin is not
+    def sphere(c, r, n=24):
+        th, ph = np.linspace(0.05, np.pi - 0.05, n), np.linspace(0, 2 * np.pi, n, endpoint=False)
+        T, P = np.meshgrid(th, ph, indexing="ij")
+        v = np.stack([np.sin(T) * np.cos(P), np.sin(T) * np.sin(P), np.cos(T)], -1).reshape(-1, 3) * r + c
+        i = np.arange(n * n).reshape(n, n)
+        q = np.stack([i[:-1, :], i[:-1, np.r_[1:n, 0]], i[1:, np.r_[1:n, 0]], i[1:, :]], -1).reshape(-1, 4)
+        return v, q
+    vo, fo = sphere(np.zeros(3), 0.1)
+    vi, fi = sphere(np.array([0.0, -0.07, 0.0]), 0.01)
+    v = np.vstack([vo, vi])
+    f = np.vstack([fo, fi + len(vo)])
+    got = face.mouth_interior(v, f, 0.0, -0.1)
+    assert len(got) and (got >= len(fo)).all()
+    assert len(got) > 0.5 * len(fi)
+
+
+def test_relax_pinches_closes_corner_slivers():
+    # a strip of quads; vertices 1 and 4 sit 0.5 mm apart but move 10 mm apart
+    v = np.array([[0, 0, 0], [0.01, 0, 0], [0.02, 0, 0], [0, 0, 0.0005], [0.01, 0, 0.0005], [0.02, 0, 0.0005],
+                  [0, 0, 0.01], [0.01, 0, 0.01], [0.02, 0, 0.01]], float)
+    f = np.array([[0, 1, 4, 3], [1, 2, 5, 4], [3, 4, 7, 6], [4, 5, 8, 7]])
+    d = np.zeros_like(v)
+    d[[3, 4, 5, 6, 7, 8], 2] = 0.01
+    out = ft.relax_pinches(v, f, {"open": d}, min_edge=0.001)["open"]
+    gap0 = abs(d[4, 2] - d[1, 2])
+    assert abs(out[4, 2] - out[1, 2]) < 0.5 * gap0
+    np.testing.assert_allclose(ft.relax_pinches(v, f, {"x": d}, min_edge=1e-5)["x"], d)   # nothing pinched
+    np.testing.assert_allclose(ft.relax_pinches(v, f, {"x": d}, region=np.zeros(9, bool))["x"], d)
+
+
+def test_mouth_interior_ignores_its_own_bent_quad():
+    pytest.importorskip("bpy")
+    from insideout.wrap import face
+    # one strongly bent quad of outer skin in front of nothing: never enclosed by itself
+    v = np.array([[-0.01, -0.09, -0.01], [0.01, -0.09, -0.01], [0.01, -0.08, 0.01], [-0.01, -0.093, 0.01]])
+    f = np.array([[0, 1, 2, 3]])
+    assert len(face.mouth_interior(v, f, 0.0, -0.1)) == 0

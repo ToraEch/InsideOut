@@ -78,6 +78,9 @@ def setup(rig, region="head", lights="studio", focal_mm=85.0, size=1080, samples
     sc.render.engine = 'CYCLES'
     sc.cycles.samples = samples
     sc.cycles.use_denoising = True
+    # about 2/3 stop under: the studio key put foreheads near the top of AgX, where it
+    # flattens and desaturates exactly the skin detail a turntable is meant to judge
+    sc.view_settings.exposure = -0.7
     sc.render.resolution_x = sc.render.resolution_y = size
     sc.render.image_settings.file_format = 'PNG'
     world = sc.world or bpy.data.worlds.new("IO_TT_World")

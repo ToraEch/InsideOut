@@ -306,6 +306,40 @@ def project(tx: Texels, painted: list[tuple[Guides, np.ndarray]], power: float =
     return out, weight
 
 
+def confidence(tx: Texels, painted: list[tuple[Guides, np.ndarray]], lo: float = 0.45, hi: float = 0.75,
+               depth_tol: float = 0.004, neck: float = 0.06, soften: int = 6) -> np.ndarray:
+    """How much to trust the painting per texel, 0..1: the best view must look at the
+    texel within about 45 degrees (``hi`` = cos 41) to count fully; nearer grazing it fades
+    out, so profile views are never stretched round the back of the head. It also fades over
+    ``neck`` metres above the lowest point of the tile, so the painting meets the unpainted
+    body below without a line. Texels the painting does not cover fall back to the
+    procedural skin (detail 1)."""
+    m = tx.mask
+    p = tx.pos[m]
+    n = tx.nrm[m]
+    best = np.zeros(len(p))
+    for g, _img in painted:
+        v = g.view
+        x, y, z = v.project(p)
+        w, h = v.size
+        inb = (x >= 0) & (x < w) & (y >= 0) & (y < h) & (z > 0)
+        xi = np.clip(x.astype(int), 0, w - 1)
+        yi = np.clip(y.astype(int), 0, h - 1)
+        vis = inb & (z <= g.depth[yi, xi] + depth_tol) & g.mask[yi, xi]
+        to_cam = v.position - p
+        to_cam /= np.linalg.norm(to_cam, axis=1, keepdims=True)
+        best = np.maximum(best, np.where(vis, (n * to_cam).sum(1), 0.0))
+    t = np.clip((best - lo) / max(hi - lo, 1e-6), 0, 1)
+    if neck > 0 and len(p):
+        zl = p[:, 2].min()
+        t *= np.clip((p[:, 2] - zl) / neck, 0, 1)
+    out = np.zeros((tx.res, tx.res))
+    out[m] = t * t * (3 - 2 * t)
+    if soften:
+        out = _blur(out[..., None], m, soften)[..., 0] * m
+    return np.clip(out, 0, 1)
+
+
 def sh_basis(n: np.ndarray) -> np.ndarray:
     """Second-order real spherical harmonics (9) of unit normals (k, 3)."""
     x, y, z = n[:, 0], n[:, 1], n[:, 2]
@@ -331,7 +365,9 @@ def delight_view(img: np.ndarray, g: Guides, strength: float = 1.0) -> np.ndarra
         coef, *_ = np.linalg.lstsq(A[keep], lum[keep], rcond=None)
     shade = A @ coef
     target = shade.mean()
-    gain = target / np.maximum(shade, 0.05 * max(target, 1e-6))
+    # clamped: deep creases and nostrils would otherwise be lifted into noise, and bright
+    # foreheads pushed past white (which reads as cyan once divided by a warm skin mean)
+    gain = np.clip(target / np.maximum(shade, 1e-6), 0.4, 2.5)
     gain = 1.0 + strength * (gain - 1.0)
     out = img.astype(float).copy()
     out[mask, :3] = img[mask, :3] * gain[:, None]
@@ -437,7 +473,8 @@ def srgb_to_acescg(img: np.ndarray) -> np.ndarray:
     return lin @ SRGB_TO_ACESCG.T
 
 
-def to_detail(colour: np.ndarray, mask: np.ndarray, albedo=None, limit: float = 2.0) -> np.ndarray:
+def to_detail(colour: np.ndarray, mask: np.ndarray, albedo=None, limit: float = 2.0,
+              ref_region: np.ndarray | None = None) -> np.ndarray:
     """Delit colour -> the albedo_detail multiplier.
 
     With ``albedo`` None the detail is normalised to a mean of 1 per channel, so the skin
@@ -449,7 +486,10 @@ def to_detail(colour: np.ndarray, mask: np.ndarray, albedo=None, limit: float = 
         return out
     c = colour[..., :3]
     if albedo is None:
-        ref = np.maximum(c[mask].mean(0), 1e-4)
+        # the typical skin the views saw best (cheeks, forehead) becomes 1; averaging the whole
+        # tile instead let filled-in scalp and neck tint the face and wash out the lips
+        region = mask if ref_region is None or not (ref_region & mask).any() else ref_region & mask
+        ref = np.maximum(np.median(c[region], 0), 1e-4)
     else:
         ref = np.maximum(np.asarray(albedo, float), 1e-4)
         ref = ref[mask] if ref.ndim == 3 else ref
@@ -463,19 +503,24 @@ class Bake:
     detail: np.ndarray     # (res, res, 3) albedo_detail multiplier, 1 outside the islands
     coverage: float        # share of island texels some view saw (before filling)
     texels: Texels
+    confidence: np.ndarray | None = None   # (res, res) 0..1, how much of the painting each texel kept
 
 
 def bake_tile(points, faces, face_uv, uv, tile: int, res: int, painted: list[tuple[Guides, np.ndarray]],
               delight_radius: int | None = None, albedo=None) -> Bake:
-    """Painted views -> one tile of albedo_detail: project, fill, delight, normalise."""
+    """Painted views -> one tile of albedo_detail: delight each view against its normals,
+    project, fill, normalise to the best-seen skin, and fade to 1 where no view looked
+    straight. ``delight_radius`` adds a UV-space delight on top (off by default: it flattened
+    brows and lips without removing light the per-view pass had not already removed)."""
     tx = texels(points, faces, face_uv, uv, tile, res)
     painted = [(g, delight_view(img, g)) for g, img in painted]
     col, wt = project(tx, painted)
     seen = wt > 0
     filled = fill(col, seen, tx.mask)
     pad = filled.sum(-1) > 0
-    radius = delight_radius if delight_radius is not None else max(4, res // 16)  # ~4 cm on the head tile
-    lit = delight(filled, pad, radius=radius)
-    detail = to_detail(lit, pad, albedo)
+    lit = delight(filled, pad, radius=delight_radius) if delight_radius else filled
+    conf = confidence(tx, painted)
+    detail = to_detail(lit, pad, albedo, ref_region=(conf > 0.9) & seen)
+    detail = 1.0 + (detail - 1.0) * conf[..., None]
     cov = float(seen[tx.mask].mean()) if tx.mask.any() else 0.0
-    return Bake(detail, cov, tx)
+    return Bake(detail, cov, tx, conf)

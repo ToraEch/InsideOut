@@ -103,3 +103,19 @@ def test_spectral_fit_recovers_amounts_and_keeps_blood_physical():
     assert f.blood.min() == pytest.approx(0.1) and f.melanin.min() == pytest.approx(0.05)
     with pytest.raises(ValueError):
         ss.fit_spectral(wl, spec[:2])
+
+
+def test_spectral_fit_keeps_signs_when_pigments_correlate():
+    """Real people: darker skin tends to read as less blood. The RGB coefficients must still
+    come out physical (the first NIST run regressed blood to negative red and green)."""
+    rng = np.random.default_rng(11)
+    wl = np.arange(380.0, 781.0, 3.0)
+    m = rng.uniform(0.05, 1.0, 60)
+    b = np.clip(0.6 - 0.45 * m + rng.normal(0, 0.03, 60), 0.05, None)
+    base = 0.6 + 0.0004 * (wl - 380)
+    spec = base * np.exp(-(np.outer(m, 0.6 * ss.melanin_absorption(wl)) + np.outer(b, 0.3 * ss.blood_absorption(wl))))
+    spec *= np.exp(rng.normal(0, 0.02, spec.shape) + rng.normal(0, 0.05, (60, 1)))   # scatter + gloss per person
+    f, detail = ss.fit_spectral(wl, spec)
+    assert (f.sigma_b > 0).all() and (detail["sigma_deoxy"] > 0).all()
+    assert f.sigma_b[1] > 1.3 * f.sigma_b[0]          # green (Q bands) over red; blue gets the Soret band
+    assert (f.sigma_m > 0).all() and f.rms_log < 0.1
