@@ -483,6 +483,7 @@ def build(rig, ict=None):
     hv = verts[idx]
     mouth = (np.abs(hv[:, 0]) < 0.04) & (np.abs(hv[:, 2] - h.anchors["teeth"][2]) < 0.03)
     shapes = ft.relax_pinches(hv, h.faces, shapes, region=mouth)
+    shapes = ft.close_lids(hv, h.faces, shapes, h.anchors)
     # body keys: basis = current body, each expression only on the head
     basis = _basis(body)
     basis.data.foreach_set("co", verts.astype(np.float32).ravel())

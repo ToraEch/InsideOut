@@ -156,3 +156,20 @@ def test_face_rig_has_no_dependency_cycles(ict, capfd):
         for v in fc.driver.variables:
             for t in v.targets[:1]:
                 assert t.id_type == 'KEY' and t.id == key, (fc.data_path, t.id_type)
+
+
+def test_blink_closes_the_eye(ict):
+    """The transferred blink left the eye showing at the inner corner (gate 6)."""
+    from insideout.base import builder
+    from insideout.wrap import face
+    rig = _char()
+    face.build(rig, ict)
+    body = rig.insideout.body
+    verts, _, _ = builder.evaluate(rig.insideout)
+    h = face.head(verts)
+    for key, eye in (("eyeBlinkLeft", "eye_l"), ("eyeBlinkRight", "eye_r")):
+        co = _key_co(body, key)[h.vertices]
+        shown = ft.eye_showing(co, h.faces, h.anchors[eye], h.anchors[f"{eye}_radius"])
+        assert len(shown) <= 2, (key, len(shown))
+        rest = ft.eye_showing(verts[h.vertices], h.faces, h.anchors[eye], h.anchors[f"{eye}_radius"])
+        assert len(rest) > 100                                   # open at rest
