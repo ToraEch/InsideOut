@@ -56,9 +56,12 @@ def _local_columns(base, values: np.ndarray) -> np.ndarray:
 
 def fit_sliders(base, target: np.ndarray, target_faces: np.ndarray, phenotypes=None, local_changes=None,
                 iterations: int = 10, use: np.ndarray | None = None, local_reg: float = 0.02,
-                pheno_reg: float = 0.002, max_dist: float = 0.08, symmetric: bool = True, shift=None) -> SliderFit:
+                pheno_reg: float = 0.002, max_dist: float = 0.08, symmetric: bool = True, shift=None,
+                matrices: np.ndarray | None = None) -> SliderFit:
     """Fit slider values so the base body matches ``target``. ``use``: base vertices that take
-    part (default all); leave out eyes, teeth and anything the target does not have."""
+    part (default all); leave out eyes, teeth and anything the target does not have.
+    ``matrices``: (V, 4, 4) per-vertex skinning transforms from core.pose_fit, when the target
+    stands in another pose; the shape is then compared posed (``vertices`` are posed too)."""
     pl = list(base.phenotype_labels)
     ll = list(base.local_change_labels)
     ph = np.array([float((phenotypes or {}).get(k, 0.5)) for k in pl])
@@ -67,8 +70,13 @@ def fit_sliders(base, target: np.ndarray, target_faces: np.ndarray, phenotypes=N
     n = base.vertex_count
     use = np.ones(n, bool) if use is None else np.asarray(use, bool)
 
+    R = None if matrices is None else matrices[:, :3, :3]
+
     def evaluate(ph, lc):
-        return base.rest_vertices(dict(zip(pl, ph)), {k: v for k, v in zip(ll, lc) if v}, symmetric=symmetric)
+        v = base.rest_vertices(dict(zip(pl, ph)), {k: v for k, v in zip(ll, lc) if v}, symmetric=symmetric)
+        if R is None:
+            return v
+        return np.einsum("vij,vj->vi", R, v) + matrices[:, :3, 3]
 
     hist = []
     t = np.zeros(3) if shift is None else np.asarray(shift, float).copy()  # where the target stands
@@ -87,7 +95,10 @@ def fit_sliders(base, target: np.ndarray, target_faces: np.ndarray, phenotypes=N
             p2 = ph.copy()
             p2[k] += h
             jp[:, k] = ((evaluate(p2, lc) + t - v) / h * nrm).sum(1)
-        jl = (_local_columns(base, lc).reshape(n, 3, -1) * nrm[:, :, None]).sum(1)
+        cols = _local_columns(base, lc).reshape(n, 3, -1)
+        if R is not None:                                        # offsets turn with the pose
+            cols = np.einsum("vij,vjk->vik", R, cols)
+        jl = (cols * nrm[:, :, None]).sum(1)
         J = np.concatenate([jp, jl, nrm], 1) * np.sqrt(w)[:, None]
         rr = r * np.sqrt(w)
         scale = max(w.sum(), 1) * 1e-3
