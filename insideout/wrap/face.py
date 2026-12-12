@@ -225,13 +225,17 @@ def _parts_mesh(rig, ict, fit):
         shells = _shells(f, sl, pts)
         # the ICT eyeball has a real pupil opening, off its mean point: the painted pupil
         # is centred on that opening, or the eye shows two pupils side by side
-        hole = None
-        for shell in shells:
-            sh = np.zeros(len(idx), bool)
-            sh[shell] = True
-            hole = ft.opening_centre(pts, f[sh[f[:, 0]]], pts[shell].mean(0))
-            if hole is not None:
-                break
+        eye_pts = np.concatenate(shells)
+        sh = np.zeros(len(idx), bool)
+        sh[eye_pts] = True
+        ef = f[sh[f[:, 0]]]
+        ec = pts[eye_pts].mean(0)
+        er = float(np.linalg.norm(pts[shells[-1]] - pts[shells[-1]].mean(0), axis=1).mean())
+        # the ICT eyeball is a closed, thick shell: the opening shows as a tunnel to rays
+        # from the front (opening_centre, looking for boundary edges, found none)
+        hole = ft.pupil_opening(pts, ef, ec, er)
+        if hole is None:
+            hole = ft.opening_centre(pts, ef, ec)
         for k, shell in enumerate(shells):
             c = pts[shell].mean(0)
             if hole is not None:
@@ -405,8 +409,33 @@ def _hide_mouth(body, idx, head_faces, head_verts, anchors, jaw_delta=None):
                 mi[p.index] = slot
                 n += 1
     me.polygons.foreach_set("material_index", mi)
+    _crease_lip_line(me, mi, {s for s, _ in slots.values()})
     me.update()
     return n
+
+
+def _crease_lip_line(me, material_index, mouth_slots):
+    """Crease the edges where lip skin meets the hidden mouth faces. Subdivision smoothing
+    otherwise draws the lips' meeting line apart and shows a dark slit at rest (gate 7)."""
+    if not mouth_slots:
+        return 0
+    mouth = np.isin(material_index, list(mouth_slots))
+    ne = len(me.edges)
+    ev = np.empty(ne * 2, np.int32)
+    me.edges.foreach_get("vertices", ev)
+    key = {tuple(sorted(e)): i for i, e in enumerate(ev.reshape(-1, 2).tolist())}
+    touch = np.zeros((ne, 2), bool)           # (borders a skin face, borders a mouth face)
+    for p in me.polygons:
+        side = 1 if mouth[p.index] else 0
+        for a, b in p.edge_keys:
+            touch[key[(a, b) if a < b else (b, a)], side] = True
+    line = touch[:, 0] & touch[:, 1]
+    att = me.attributes.get("crease_edge") or me.attributes.new("crease_edge", 'FLOAT', 'EDGE')
+    vals = np.zeros(ne, np.float32)
+    att.data.foreach_get("value", vals)
+    vals[line] = 1.0
+    att.data.foreach_set("value", vals)
+    return int(line.sum())
 
 
 def _drive(parts, body, name):
@@ -457,9 +486,11 @@ def drive_gaze(rig, body):
                 v = drv.variables.new()
                 v.name = vn
                 # through the body object: a Key target only refreshed one update late
-                v.targets[0].id_type = 'OBJECT'
-                v.targets[0].id = body
-                v.targets[0].data_path = f'data.shape_keys.key_blocks["{names[k]}"].value'
+                # target the shape-key datablock, not the body object: the body depends on
+                # the armature, so an object target made a dependency cycle (bones -> body -> bones)
+                v.targets[0].id_type = 'KEY'
+                v.targets[0].id = body.data.shape_keys
+                v.targets[0].data_path = f'key_blocks["{names[k]}"].value'
             drv.expression = expr
             assert len(expr) < 250, expr
         done += 1
@@ -481,6 +512,7 @@ def build(rig, ict=None):
     hv = verts[idx]
     mouth = (np.abs(hv[:, 0]) < 0.04) & (np.abs(hv[:, 2] - h.anchors["teeth"][2]) < 0.03)
     shapes = ft.relax_pinches(hv, h.faces, shapes, region=mouth)
+    shapes = ft.close_lids(hv, h.faces, shapes, h.anchors)
     # body keys: basis = current body, each expression only on the head
     basis = _basis(body)
     basis.data.foreach_set("co", verts.astype(np.float32).ravel())

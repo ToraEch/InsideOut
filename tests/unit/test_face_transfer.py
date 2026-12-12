@@ -205,3 +205,60 @@ def test_opening_centre_finds_the_pupil_hole():
     tris = np.full((len(quads[keep]), 4), -1)
     tris[:, :3] = quads[keep][:, :3]                                    # -1 padded rows work too
     assert ft.opening_centre(pts, tris, np.zeros(3)) is not None
+
+
+def _grid(x0, x1, z0, z1, y, n=12):
+    xs, zs = np.linspace(x0, x1, n), np.linspace(z0, z1, n)
+    X, Z = np.meshgrid(xs, zs)
+    pts = np.stack([X.ravel(), np.full(X.size, y), Z.ravel()], 1)
+    quads = [[i * n + j, i * n + j + 1, (i + 1) * n + j + 1, (i + 1) * n + j]
+             for i in range(n - 1) for j in range(n - 1)]
+    return pts, np.array(quads)
+
+
+def test_eye_showing_and_close_lids():
+    r = 0.012
+    c = np.zeros(3)
+    # two lids in front of the eye: upper covers z > 2 mm, lower z < -2 mm, a slit between
+    up, uq = _grid(-0.02, 0.02, 0.002, 0.02, -0.015)
+    lo, lq = _grid(-0.02, 0.02, -0.02, -0.002, -0.015)
+    verts = np.concatenate([up, lo])
+    faces = np.concatenate([uq, lq + len(up)])
+    gap = ft.eye_showing(verts, faces, c, r)
+    assert len(gap) > 0 and (np.abs(gap[:, 2]) <= 0.0021).all()
+    assert len(ft.eye_showing(verts, np.zeros((0, 4), int), c, r)) > len(gap)   # nothing covers it
+    # a blink shape that brings the lids only part way: close_lids finishes it
+    d = np.zeros_like(verts)
+    d[:len(up)][up[:, 2] < 0.006, 2] = -0.001
+    out = ft.close_lids(verts, faces, {"eyeBlinkLeft": d, "jawOpen": d * 0},
+                        {"eye_l": c, "eye_l_radius": r})
+    assert len(ft.eye_showing(verts + out["eyeBlinkLeft"], faces, c, r)) < len(gap)
+    assert np.array_equal(out["jawOpen"], d * 0)
+    # no anchors for that eye: unchanged
+    same = ft.close_lids(verts, faces, {"eyeBlinkRight": d}, {"eye_l": c})
+    assert np.array_equal(same["eyeBlinkRight"], d)
+
+
+def _shell(r, n_lat=20, n_lon=40, hole=None):
+    th = np.linspace(0, np.pi, n_lat + 1)
+    ph = np.linspace(0, 2 * np.pi, n_lon, endpoint=False)
+    T, P = np.meshgrid(th, ph, indexing="ij")
+    pts = np.stack([np.sin(T) * np.cos(P), -np.cos(T), np.sin(T) * np.sin(P)], -1).reshape(-1, 3) * r
+    quads = np.array([[i * n_lon + j, i * n_lon + (j + 1) % n_lon, (i + 1) * n_lon + (j + 1) % n_lon,
+                       (i + 1) * n_lon + j] for i in range(n_lat) for j in range(n_lon)])
+    if hole is not None:
+        quads = quads[np.linalg.norm(pts[quads].mean(1) - hole, axis=1) > 0.003]
+    return pts, quads
+
+
+def test_pupil_opening_counts_ray_crossings():
+    hole = np.array([0.0015, -0.0105, -0.0005])
+    a, af = _shell(0.0105, hole=hole)          # iris shell with an opening
+    b, bf = _shell(0.0095, hole=hole * 0.0095 / 0.0105)
+    o, of = _shell(0.012)                       # clear outer cornea shell, closed
+    pts = np.concatenate([a, b, o])
+    faces = np.concatenate([af, bf + len(a), of + len(a) + len(b)])
+    got = ft.pupil_opening(pts, faces, np.zeros(3), 0.012)
+    assert got is not None and np.linalg.norm(got[[0, 2]] - hole[[0, 2]]) < 0.001, got
+    assert ft.pupil_opening(o, of, np.zeros(3), 0.012) is None                  # no opening
+    assert ft.pupil_opening(o, of[:0], np.zeros(3), 0.012) is None              # nothing at all

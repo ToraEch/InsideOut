@@ -204,12 +204,14 @@ def _vmath(nt, op, a, b, x, y):
     return n.outputs[0]
 
 
-def _skin_colour(nt, rig, melanin, blood, detail, x, y):
+def _skin_colour(nt, rig, melanin, blood, detail, x, y, flush_mask=None):
     """Node version of core.texstack.skin_albedo with the blood controls."""
     flush = _value(nt, rig, "nb_flush", "Flush", x, y - 400)
     pale = _value(nt, rig, "nb_pale", "Pale", x, y - 480)
     cold = _value(nt, rig, "nb_cold", "Cold", x, y - 560)
-    # blood * (1 + 1.2 flush) * (1 - 0.7 pale), clamped; oxygen = 1 - 0.6 cold
+    # blood * (1 + 1.2 flush * mask) * (1 - 0.7 pale), clamped; oxygen = 1 - 0.6 cold
+    if flush_mask is not None:
+        flush = _math(nt, 'MULTIPLY', flush, flush_mask, x + 75, y - 400)
     f1 = _mad(nt, flush, 1.2, 1.0, x + 150, y - 400)
     p1 = _mad(nt, pale, -0.7, 1.0, x + 150, y - 480)
     b = _math(nt, 'MULTIPLY', blood, f1, x + 300, y - 300)
@@ -244,7 +246,7 @@ def _skin_colour(nt, rig, melanin, blood, detail, x, y):
     return col
 
 
-CAVITY_COLOUR = 0.5   # how much of the cavity map darkens the skin colour
+CAVITY_COLOUR = 0.1   # how much of the cavity map darkens the skin colour (0.5 drew brown cracks)
 
 
 def build(rig, body=None):
@@ -273,7 +275,8 @@ def build(rig, body=None):
     for spec in ts.MAPS:
         outs[spec.id] = _map_output(nt, rig, st, spec, uv, images, -1300, y)
         y -= 320
-    colour = _skin_colour(nt, rig, outs["melanin"], outs["blood"], outs["albedo_detail"], -900, 1400)
+    colour = _skin_colour(nt, rig, outs["melanin"], outs["blood"], outs["albedo_detail"], -900, 1400,
+                          flush_mask=outs["flush"])
     bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
     bsdf.location = (1200, 400)
     bsdf.subsurface_method = 'RANDOM_WALK_SKIN'

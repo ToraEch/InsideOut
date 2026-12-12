@@ -53,6 +53,7 @@ def test_fit_to_mesh_sets_sliders_and_detail():
     off = (k - a).reshape(-1, 3)
     assert off[c, 1] < -0.004, off[c]                 # the belly comes forward
     assert rep["detail_mm"] < rep["slider_rms_mm"] + 0.5
+    assert rep["target_to_fit_mm"] < 3.0, rep
     # the detail survives a slider change
     char.params["height"].uni = 0.6
     builder.apply_shape(rig)

@@ -408,3 +408,114 @@ def opening_centre(points: np.ndarray, faces: np.ndarray, centre, front=(0.0, -1
     if w.sum() < 0.1 * r:                 # unwelded seams and poles are not an opening
         return None
     return (mid[ahead] * w[:, None]).sum(0) / w.sum()
+
+
+def _triangles(faces: np.ndarray) -> np.ndarray:
+    f = np.asarray(faces)
+    if f.shape[1] == 3:
+        return f
+    quads = f[:, 3] >= 0
+    return np.concatenate([f[:, [0, 1, 2]], f[quads][:, [0, 2, 3]]])
+
+
+def eye_showing(verts: np.ndarray, faces: np.ndarray, centre, radius: float, n: int = 41,
+                inner: float = 0.8) -> np.ndarray:
+    """Points of the eyeball's front (seen from -Y, within ``inner`` of its radius) that no
+    skin face covers: what a camera in front sees of the eye. (k, 3)."""
+    c = np.asarray(centre, float)
+    r = float(radius)
+    xs = np.linspace(-r, r, n)
+    X, Z = np.meshgrid(xs, xs)
+    m = X ** 2 + Z ** 2 < (inner * r) ** 2
+    front = c[1] - np.sqrt(np.maximum(r * r - X[m] ** 2 - Z[m] ** 2, 0))
+    pts = np.stack([c[0] + X[m], front, c[2] + Z[m]], 1)
+    P = np.asarray(verts, float)[_triangles(faces)]
+    P = P[(np.abs(P.mean(1) - c) < 2.5 * r).all(1)]
+    if not len(P):
+        return pts
+    e1, e2 = P[:, 1] - P[:, 0], P[:, 2] - P[:, 0]
+    d = np.array([0.0, 1.0, 0.0])
+    pv = np.cross(d, e2)
+    det = (e1 * pv).sum(1)
+    ok = np.abs(det) > 1e-12
+    inv = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0)
+    shown = np.ones(len(pts), bool)
+    for i, p in enumerate(pts):
+        o = np.array([p[0], c[1] - 0.1, p[2]])
+        tv = o - P[:, 0]
+        u = (tv * pv).sum(1) * inv
+        q = np.cross(tv, e1)
+        w = (q @ d) * inv
+        t = (q * e2).sum(1) * inv
+        shown[i] = not (ok & (u >= 0) & (w >= 0) & (u + w <= 1) & (t > 0) & (o[1] + t < p[1] - 1e-4)).any()
+    return pts[shown]
+
+
+def close_lids(verts: np.ndarray, faces: np.ndarray, shapes: dict, anchors: dict, iterations: int = 20,
+               sigma: float = 0.0025, step: float = 0.5) -> dict:
+    """Make each eyeBlink shape close its eye fully. A transferred blink can leave the eye
+    showing at the inner corner, where the base's lids and ICT's differ. Where the eye still
+    shows, the lid skin just above and below the gap is drawn together onto it (in Z, the
+    closing direction, weighted by distance to the gap) until no point of the eye shows."""
+    out = dict(shapes)
+    v0 = np.asarray(verts, float)
+    for name in [k for k in shapes if k.startswith("eyeBlink")]:
+        side = "eye_l" if name.endswith("Left") else "eye_r"
+        if side not in anchors:
+            continue
+        c, r = np.asarray(anchors[side], float), float(anchors.get(f"{side}_radius", 0.012))
+        d = np.array(shapes[name], float)
+        rel = v0 - c
+        lid = ((np.linalg.norm(rel, axis=1) - r < 0.008) & (rel[:, 1] < 0.2 * r)
+               & (np.abs(rel[:, 0]) < 1.6 * r) & (np.abs(rel[:, 2]) < 1.3 * r))
+        li = np.nonzero(lid)[0]
+        if not len(li):
+            continue
+        for _ in range(iterations):
+            gap = eye_showing(v0 + d, faces, c, r)
+            if not len(gap):
+                break
+            p = (v0 + d)[li]
+            dxz = np.sqrt(((p[:, None, [0, 2]] - gap[None, :, [0, 2]]) ** 2).sum(-1))
+            nn = dxz.argmin(1)
+            w = np.exp(-(dxz.min(1) / sigma) ** 2)
+            d[li, 2] += step * w * (gap[nn, 2] - p[:, 2])
+        out[name] = d
+    return out
+
+
+def pupil_opening(points: np.ndarray, faces: np.ndarray, centre, radius: float, n: int = 61,
+                  span: float = 0.5) -> np.ndarray | None:
+    """Centre of a pupil opening seen from the front (-Y). Rays along +Y over the middle of
+    the eye (``span`` of ``radius`` either side of ``centre``) count the surfaces they
+    cross: through the ICT eyeball's iris shell a ray crosses six (cornea, the thick iris
+    wall, the back), through the pupil two fewer. The opening is where the count drops;
+    the clear cornea in front of it is no obstacle. Needs no boundary edges and no
+    spherical eye. None when every ray crosses the same."""
+    c = np.asarray(centre, float)
+    r = float(radius)
+    xs = np.linspace(-span * r, span * r, n)
+    X, Z = np.meshgrid(xs, xs)
+    X, Z = X.ravel(), Z.ravel()
+    P = np.asarray(points, float)[_triangles(faces)]
+    e1, e2 = P[:, 1] - P[:, 0], P[:, 2] - P[:, 0]
+    d = np.array([0.0, 1.0, 0.0])
+    pv = np.cross(d, e2)
+    det = (e1 * pv).sum(1)
+    ok = np.abs(det) > 1e-12
+    inv = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0)
+    y0 = c[1] - 4 * r
+    count = np.zeros(len(X), int)
+    for i in range(len(X)):
+        o = np.array([c[0] + X[i], y0, c[2] + Z[i]])
+        tv = o - P[:, 0]
+        u = (tv * pv).sum(1) * inv
+        q = np.cross(tv, e1)
+        w = (q @ d) * inv
+        t = (q * e2).sum(1) * inv
+        count[i] = int((ok & (u >= 0) & (w >= 0) & (u + w <= 1) & (t > 0)).sum())
+    mode = np.bincount(count).argmax()
+    hole = count <= mode - 2
+    if hole.sum() < 3 or hole.mean() > 0.3:
+        return None
+    return np.array([c[0] + X[hole].mean(), c[1] - r, c[2] + Z[hole].mean()])

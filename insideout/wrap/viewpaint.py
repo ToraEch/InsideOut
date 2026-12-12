@@ -260,9 +260,13 @@ def bake(rig, job: Job, res: int, name: str, keep_tone: bool = False, shipping: 
     return b, path
 
 
-def _fade_lids(rig, job, b, radius: float = 0.016):
+def _fade_lids(rig, job, b, reach: float = 0.007, soft: float = 0.005):
     """On the head tile, fade painted detail out over the eyelids: the views paint lashes
-    there, which smear into ridges once the lids close (the lashes come from the groom)."""
+    there, which smear into ridges once the lids close (the lashes come from the groom).
+    The lids are the skin over the front of the eyeball: within ``reach`` of its surface
+    (fully faded) plus ``soft`` (fading back in), in front of its centre, and from just
+    below the eye to the lid crease. Measured from the eye centre alone, the upper lid
+    (13 to 20 mm away) got almost none of the fade."""
     if job.tile != udim.TILES["head"]:
         return
     try:
@@ -273,12 +277,22 @@ def _fade_lids(rig, job, b, radius: float = 0.016):
     except (ValueError, FileNotFoundError):
         return
     shift = job.points.mean(0) - verts.mean(0)
-    pos = b.texels.pos
-    lid = np.zeros(pos.shape[:2])
+    b.detail[:] = 1.0 + (b.detail - 1.0) * (1.0 - lid_mask(b.texels.pos, anchors, shift, reach, soft)[..., None])
+
+
+def lid_mask(pos, anchors, shift=0.0, reach: float = 0.007, soft: float = 0.005) -> np.ndarray:
+    """0..1 per texel position: 1 on the eyelids (see _fade_lids)."""
+    lid = np.zeros(pos.shape[:-1])
     for e in ("eye_l", "eye_r"):
-        d = np.linalg.norm(pos - (np.asarray(anchors[e]) + shift), axis=-1)
-        lid = np.maximum(lid, np.clip(1 - (d - 0.6 * radius) / (0.4 * radius), 0, 1))
-    b.detail[:] = 1.0 + (b.detail - 1.0) * (1.0 - lid[..., None])
+        c = np.asarray(anchors[e], float) + shift
+        r = float(anchors.get(f"{e}_radius", 0.012))
+        rel = pos - c
+        d = np.linalg.norm(rel, axis=-1) - r                 # height above the eyeball
+        shell = np.clip(1 - (d - reach) / soft, 0, 1)
+        front = np.clip(1 - (rel[..., 1] + 0.2 * r) / (0.3 * r), 0, 1)       # -Y is the front
+        band = np.clip(1 - (np.abs(rel[..., 2] - 0.25 * r) - 0.95 * r) / (0.3 * r), 0, 1)
+        lid = np.maximum(lid, shell * front * band)
+    return lid
 
 
 def _sidecar(folder):

@@ -140,10 +140,15 @@ def fit(rig, target, iterations: int = 10, detail: bool = True, keep_sliders: bo
         fixed = np.ones(b.vertex_count, bool)
         fixed[skin] = False
         off, res = body_fit.fit_detail(sf.vertices, b.faces(), tv, tf, fixed=fixed)
+        fitted = sf.vertices + off                       # in the target's pose
         if pf is not None:                               # back to the rest pose
             off = pose_fit.unpose(off, pf.matrices)
         _set_fit_key(body, off)
         rep["detail_mm"] = res * 1000.0
+        # the other way round too: target points far from the fitted surface (short fingers,
+        # parts the base lacks) do not show in the base-to-target residual
+        _, back = body_fit.nricp.nearest(tv, fitted[skin])
+        rep["target_to_fit_mm"] = float(np.sqrt((back ** 2).mean())) * 1000.0
     rep["seconds"] = time.perf_counter() - t0
     return rep
 

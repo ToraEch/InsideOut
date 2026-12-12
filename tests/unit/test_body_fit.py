@@ -47,3 +47,32 @@ def test_detail_fit_takes_the_rest(base):
     bump = np.exp(-(d / 0.05) ** 2) > 0.5
     assert off[bump, 1].mean() < -0.007              # most of the bump is recovered
     assert np.abs(off[d > 0.3]).max() < 0.003        # far away nothing moves
+
+
+@pytest.mark.skipif(not DEFAULT_DATA.exists(), reason="baked base data missing")
+def test_short_fingers_are_pulled_long():
+    """Base-to-target matches alone left fitted fingers 30+ mm short on a real scan: a
+    fingertip inside the target's finger already lies on its surface. The target-to-base
+    matches pull it out."""
+    from insideout.core import face_transfer as ft
+    b = AnnyBase.load()
+    lc = {"l-hand-fingers-length-incr": 1.0, "r-hand-fingers-length-incr": 1.0,
+          "l-hand-scale-incr": 0.6, "r-hand-scale-incr": 0.6}
+    tv = b.rest_vertices({"weight": 0.6}, lc, symmetric=True)
+    tf = b.faces()
+    use = np.zeros(b.vertex_count, bool)
+    use[ft.components(tf, b.vertex_count)[0]] = True
+    one_way = body_fit.fit_sliders(b, tv, tf, iterations=6, use=use, reverse=0.0)
+    both = body_fit.fit_sliders(b, tv, tf, iterations=6, use=use)
+    err1 = np.linalg.norm(one_way.vertices - tv, axis=1)[use].max()
+    err2 = np.linalg.norm(both.vertices - tv, axis=1)[use].max()
+    assert err2 < 0.012 and err2 < 0.5 * err1, (err1, err2)
+    assert both.local_changes["l-hand-fingers-length-incr"] > 0.6
+    # the hand round moves hand sliders only: body shape and everything else as before
+    assert both.phenotypes == one_way.phenotypes
+    for k, x in one_way.local_changes.items():
+        if "hand" not in k:
+            assert both.local_changes.get(k, 0.0) == pytest.approx(x, abs=1e-6), k
+    face = np.zeros(b.vertex_count, bool)
+    face[(tv[:, 2] > np.percentile(tv[:, 2], 90))] = True
+    assert np.abs(both.vertices[face] - one_way.vertices[face]).max() < 1e-6

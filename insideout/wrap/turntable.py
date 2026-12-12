@@ -49,6 +49,38 @@ def _clear():
     return coll
 
 
+GPU_BACKENDS = ("OPTIX", "CUDA", "HIP", "METAL", "ONEAPI")
+
+
+def use_gpu(scene) -> str:
+    """Render Cycles on the GPU when there is one (OptiX first, then CUDA, ...); returns the
+    backend used, or "CPU". A CPU render took the whole processor on the 4090 machine while
+    the card sat idle."""
+    try:
+        prefs = bpy.context.preferences.addons["cycles"].preferences
+    except (KeyError, AttributeError):
+        scene.cycles.device = 'CPU'
+        return "CPU"
+    for backend in GPU_BACKENDS:
+        try:
+            prefs.compute_device_type = backend
+        except (TypeError, ValueError):
+            continue
+        try:
+            prefs.refresh_devices()
+        except (AttributeError, RuntimeError):
+            prefs.get_devices()
+        gpus = [d for d in prefs.devices if d.type == backend]
+        if gpus:
+            for d in prefs.devices:
+                d.use = d.type == backend          # the GPUs only: a CPU in the mix slows OptiX
+            scene.cycles.device = 'GPU'
+            return backend
+    prefs.compute_device_type = 'NONE'
+    scene.cycles.device = 'CPU'
+    return "CPU"
+
+
 def setup(rig, region="head", lights="studio", focal_mm=85.0, size=1080, samples=128):
     """Camera, lights and render settings for the region; returns (camera, centre, distance)."""
     pts = _region_points(rig, region)
@@ -76,6 +108,7 @@ def setup(rig, region="head", lights="studio", focal_mm=85.0, size=1080, samples
     sc = bpy.context.scene
     sc.camera = cam
     sc.render.engine = 'CYCLES'
+    use_gpu(sc)
     sc.cycles.samples = samples
     sc.cycles.use_denoising = True
     # about 2/3 stop under: the studio key put foreheads near the top of AgX, where it

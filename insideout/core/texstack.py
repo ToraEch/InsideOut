@@ -33,6 +33,8 @@ class MapSpec:
 MAPS = (
     MapSpec("melanin", "Melanin", RAW, 1, 16, (0.25,), "brown pigment; nb_tan and ancestry shift it"),
     MapSpec("blood", "Blood", RAW, 1, 16, (0.5,), "haemoglobin; nb_flush, nb_pale and nb_cold shift it"),
+    MapSpec("flush", "Flush mask", RAW, 1, 16, (1.0,),
+            "where nb_flush shows: cheeks, nose and ears most; 1 everywhere until baked"),
     MapSpec("albedo_detail", "Colour detail", ACESCG, 3, 16, (1.0, 1.0, 1.0),
             "delit colour multiplied over the melanin/blood skin colour (freckles, veins, makeup)"),
     MapSpec("sss_color", "Subsurface colour", ACESCG, 3, 16, (0.9, 0.35, 0.25)),
@@ -48,7 +50,7 @@ MAP_IDS = tuple(m.id for m in MAPS)
 SPEC = {m.id: m for m in MAPS}
 
 # layer kinds, bottom to top (plan: procedural, sculpt bake, AI view painting, hand paint, wear)
-KINDS = ("PROCEDURAL", "MICRO_DETAIL", "SCULPT_BAKE", "AI_PAINT", "HAND_PAINT", "WEAR")
+KINDS = ("PROCEDURAL", "MICRO_DETAIL", "MASK", "SCULPT_BAKE", "AI_PAINT", "HAND_PAINT", "WEAR")
 BLENDS = ("MIX", "MULTIPLY", "ADD", "OVERLAY")
 
 
@@ -176,8 +178,9 @@ def skin_albedo(melanin, blood, oxygen=1.0, detail=(1.0, 1.0, 1.0)) -> np.ndarra
     return np.clip(BASE_ALBEDO * np.exp(-sigma) * np.asarray(detail, float), 0.0, 1.0)
 
 
-def blood_controls(blood, flush=0.0, pale=0.0, cold=0.0):
-    """(blood amount, oxygen) after the nb_flush / nb_pale / nb_cold lookdev controls."""
-    b = np.clip(np.asarray(blood, float) * (1 + 1.2 * flush) * (1 - 0.7 * pale), 0, 1)
+def blood_controls(blood, flush=0.0, pale=0.0, cold=0.0, flush_mask=1.0):
+    """(blood amount, oxygen) after the nb_flush / nb_pale / nb_cold lookdev controls;
+    ``flush_mask`` (the flush map) says where flushing shows."""
+    b = np.clip(np.asarray(blood, float) * (1 + 1.2 * flush * np.asarray(flush_mask, float)) * (1 - 0.7 * pale), 0, 1)
     oxygen = np.clip(1 - 0.6 * cold, 0, 1)
     return b, oxygen

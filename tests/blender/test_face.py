@@ -134,3 +134,63 @@ def test_gaze_turns_the_eyeballs(ict):
     keys["eyeLookInRight"].value = 0.0
     keys["eyeLookUpLeft"].value = 1.0
     assert gaze("eye.L").z > 0.3
+
+
+def test_face_rig_has_no_dependency_cycles(ict, capfd):
+    from insideout.wrap import face
+    rig = _char()
+    face.build(rig, ict)
+    capfd.readouterr()
+    bpy.context.view_layer.depsgraph.update()
+    bpy.context.evaluated_depsgraph_get()
+    rig.update_tag()
+    rig.insideout.body.update_tag()
+    bpy.context.view_layer.update()
+    bpy.context.scene.frame_set(bpy.context.scene.frame_current + 1)
+    out = capfd.readouterr()
+    assert "cycle" not in (out.out + out.err).lower(), out
+    # the gaze reads the shape-key datablock: the body object depends on the armature, so
+    # reading it from the eye bones made a cycle in the full scene (seen in Blender's log)
+    key = rig.insideout.body.data.shape_keys
+    for fc in rig.animation_data.drivers:
+        for v in fc.driver.variables:
+            for t in v.targets[:1]:
+                assert t.id_type == 'KEY' and t.id == key, (fc.data_path, t.id_type)
+
+
+def test_blink_closes_the_eye(ict):
+    """The transferred blink left the eye showing at the inner corner (gate 6)."""
+    from insideout.base import builder
+    from insideout.wrap import face
+    rig = _char()
+    face.build(rig, ict)
+    body = rig.insideout.body
+    verts, _, _ = builder.evaluate(rig.insideout)
+    h = face.head(verts)
+    for key, eye in (("eyeBlinkLeft", "eye_l"), ("eyeBlinkRight", "eye_r")):
+        co = _key_co(body, key)[h.vertices]
+        shown = ft.eye_showing(co, h.faces, h.anchors[eye], h.anchors[f"{eye}_radius"])
+        assert len(shown) <= 2, (key, len(shown))
+        rest = ft.eye_showing(verts[h.vertices], h.faces, h.anchors[eye], h.anchors[f"{eye}_radius"])
+        assert len(rest) > 100                                   # open at rest
+
+
+def test_lip_line_is_creased_for_subdivision(ict):
+    """Subdivision drew the lips' meeting line apart and showed a dark slit at rest."""
+    from insideout.wrap import face
+    rig = _char()
+    face.build(rig, ict)
+    me = rig.insideout.body.data
+    cr = np.zeros(len(me.edges), np.float32)
+    me.attributes["crease_edge"].data.foreach_get("value", cr)
+    mouth = {i for i, m in enumerate(me.materials) if m and m.name in (face.SEAM_MATERIAL, face.LINING_MATERIAL)}
+    creased = set(np.nonzero(cr > 0.99)[0].tolist())
+    assert len(creased) > 20
+    sides = {e: set() for e in creased}
+    keys = {tuple(sorted(e.vertices)): e.index for e in me.edges}
+    for p in me.polygons:
+        for k in p.edge_keys:
+            e = keys[tuple(sorted(k))]
+            if e in sides:
+                sides[e].add(p.material_index in mouth)
+    assert all(s == {True, False} for s in sides.values())
