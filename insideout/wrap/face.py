@@ -446,9 +446,11 @@ def drive_gaze(rig, body):
                 v = drv.variables.new()
                 v.name = vn
                 # through the body object: a Key target only refreshed one update late
-                v.targets[0].id_type = 'OBJECT'
-                v.targets[0].id = body
-                v.targets[0].data_path = f'data.shape_keys.key_blocks["{names[k]}"].value'
+                # target the shape-key datablock, not the body object: the body depends on
+                # the armature, so an object target made a dependency cycle (bones -> body -> bones)
+                v.targets[0].id_type = 'KEY'
+                v.targets[0].id = body.data.shape_keys
+                v.targets[0].data_path = f'key_blocks["{names[k]}"].value'
             drv.expression = expr
             assert len(expr) < 250, expr
         done += 1

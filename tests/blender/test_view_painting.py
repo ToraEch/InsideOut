@@ -227,3 +227,33 @@ def test_view_prompts_keep_faces_off_the_back():
     p, n = wvp.view_prompt("front", "skin", "blurry")
     assert p.startswith("front view") and n == "blurry"
     assert set(wvp.VIEW_SETS["5"]) & set(wvp.NO_FACE) == set()
+
+
+def test_renders_use_the_gpu_when_there_is_one():
+    from insideout.wrap import turntable
+    sc = bpy.context.scene
+    sc.render.engine = 'CYCLES'
+    got = turntable.use_gpu(sc)
+    assert got in turntable.GPU_BACKENDS + ("CPU",)
+    assert sc.cycles.device == ('CPU' if got == "CPU" else 'GPU')
+
+
+def test_lid_fade_reaches_the_upper_lid():
+    """The upper lid lies 13 to 20 mm from the eye centre: all of it must be faded, the
+    cheek, brow and nose must not."""
+    from insideout.base import builder
+    from insideout.wrap import face
+    from insideout.wrap import viewpaint as wvp
+    rig = _char()
+    verts, _, _ = builder.evaluate(rig.insideout)
+    a = face.head(verts).anchors
+    c, r = np.asarray(a["eye_l"]), a["eye_l_radius"]
+    skin = verts[(np.linalg.norm(verts - c, axis=1) > r + 0.001)]
+    rel = skin - c
+    dist = np.linalg.norm(rel, axis=1)
+    m = wvp.lid_mask(skin, a)
+    upper = (dist > 0.013) & (dist < r + 0.006) & (rel[:, 2] > 0.004) & (rel[:, 1] < -0.004)
+    assert upper.any() and (m[upper] > 0.5).mean() > 0.9, (m[upper].min(), upper.sum())
+    dist_r = np.linalg.norm(skin - np.asarray(a["eye_r"]), axis=1)
+    far = (dist > r + 0.02) & (dist_r > a["eye_r_radius"] + 0.02)   # cheek, brow, nose, ears
+    assert (m[far] == 0).all()

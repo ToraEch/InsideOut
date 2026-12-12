@@ -134,3 +134,25 @@ def test_gaze_turns_the_eyeballs(ict):
     keys["eyeLookInRight"].value = 0.0
     keys["eyeLookUpLeft"].value = 1.0
     assert gaze("eye.L").z > 0.3
+
+
+def test_face_rig_has_no_dependency_cycles(ict, capfd):
+    from insideout.wrap import face
+    rig = _char()
+    face.build(rig, ict)
+    capfd.readouterr()
+    bpy.context.view_layer.depsgraph.update()
+    bpy.context.evaluated_depsgraph_get()
+    rig.update_tag()
+    rig.insideout.body.update_tag()
+    bpy.context.view_layer.update()
+    bpy.context.scene.frame_set(bpy.context.scene.frame_current + 1)
+    out = capfd.readouterr()
+    assert "cycle" not in (out.out + out.err).lower(), out
+    # the gaze reads the shape-key datablock: the body object depends on the armature, so
+    # reading it from the eye bones made a cycle in the full scene (seen in Blender's log)
+    key = rig.insideout.body.data.shape_keys
+    for fc in rig.animation_data.drivers:
+        for v in fc.driver.variables:
+            for t in v.targets[:1]:
+                assert t.id_type == 'KEY' and t.id == key, (fc.data_path, t.id_type)

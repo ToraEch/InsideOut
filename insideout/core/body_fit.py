@@ -32,6 +32,9 @@ class SliderFit:
     history: list = field(default_factory=list)
 
 
+SMALL_PART = 0.15   # share of the body below which a local change counts as a small part (a hand is ~0.12)
+
+
 def _local_columns(base, values: np.ndarray) -> np.ndarray:
     """(V*3, L) exact derivative of the vertices w.r.t. each local change at its current value."""
     a = base.arrays
@@ -57,11 +60,21 @@ def _local_columns(base, values: np.ndarray) -> np.ndarray:
 def fit_sliders(base, target: np.ndarray, target_faces: np.ndarray, phenotypes=None, local_changes=None,
                 iterations: int = 10, use: np.ndarray | None = None, local_reg: float = 0.02,
                 pheno_reg: float = 0.002, max_dist: float = 0.08, symmetric: bool = True, shift=None,
-                matrices: np.ndarray | None = None) -> SliderFit:
+                matrices: np.ndarray | None = None, reverse: float = 1.0, reverse_points: int = 20000,
+                reverse_trim: float = 100.0, reverse_iterations: int = 4,
+                small_reg: float = 0.0005) -> SliderFit:
     """Fit slider values so the base body matches ``target``. ``use``: base vertices that take
     part (default all); leave out eyes, teeth and anything the target does not have.
     ``matrices``: (V, 4, 4) per-vertex skinning transforms from core.pose_fit, when the target
-    stands in another pose; the shape is then compared posed (``vertices`` are posed too)."""
+    stands in another pose; the shape is then compared posed (``vertices`` are posed too).
+    ``reverse``: weight of the target-to-base matches. Base-to-target matches alone cannot
+    pull a part that is too short (a fingertip inside the target's finger already lies on
+    its surface); every target point also pulling its nearest base vertex can. Target
+    points whose normal disagrees with that vertex's (lashes, the inside of the mouth) are
+    left out, and optionally the worst ``100 - reverse_trim`` %. They run in
+    ``reverse_iterations`` extra rounds after the body shape has settled, with the
+    body-shape sliders held, so they reach the hands and ears without trading body shape
+    for local changes."""
     pl = list(base.phenotype_labels)
     ll = list(base.local_change_labels)
     ph = np.array([float((phenotypes or {}).get(k, 0.5)) for k in pl])
@@ -81,7 +94,13 @@ def fit_sliders(base, target: np.ndarray, target_faces: np.ndarray, phenotypes=N
     hist = []
     t = np.zeros(3) if shift is None else np.asarray(shift, float).copy()  # where the target stands
     v = evaluate(ph, lc) + t
-    for it in range(iterations):
+    tsub = np.arange(len(target))[::max(1, len(target) // max(reverse_points, 1))]
+    use_idx = np.nonzero(use)[0]
+    bfaces = base.faces() if reverse > 0 else None
+    support = None
+    total = iterations + (reverse_iterations if reverse > 0 else 0)
+    for it in range(total):
+        second = it >= iterations          # hands, ears and other small parts, both ways
         j, dist = nricp.nearest(v, target)
         nrm = tn[j]
         r = ((v - target[j]) * nrm).sum(1)                       # signed point-to-plane distance
@@ -89,23 +108,49 @@ def fit_sliders(base, target: np.ndarray, target_faces: np.ndarray, phenotypes=N
         hist.append(dict(iteration=it, rms=float(np.sqrt((w * r * r).sum() / max(w.sum(), 1))),
                          matched=float(w.mean())))
         # Jacobian of r w.r.t. the parameters: n . dv/dp
-        jp = np.zeros((n, len(ph)))
+        dvp = np.zeros((n, 3, len(ph)))
         for k in range(len(ph)):
             h = 0.02 if ph[k] < 0.98 else -0.02
             p2 = ph.copy()
             p2[k] += h
-            jp[:, k] = ((evaluate(p2, lc) + t - v) / h * nrm).sum(1)
+            dvp[:, :, k] = (evaluate(p2, lc) + t - v) / h
+        jp = (dvp * nrm[:, :, None]).sum(1)
         cols = _local_columns(base, lc).reshape(n, 3, -1)
         if R is not None:                                        # offsets turn with the pose
             cols = np.einsum("vij,vjk->vik", R, cols)
         jl = (cols * nrm[:, :, None]).sum(1)
         J = np.concatenate([jp, jl, nrm], 1) * np.sqrt(w)[:, None]
         rr = r * np.sqrt(w)
+        if second and len(use_idx):
+            q = target[tsub]
+            qi, qd = nricp.nearest(q, v[use_idx])
+            vi = use_idx[qi]
+            qn = tn[tsub]
+            rq = ((v[vi] - q) * qn).sum(1)
+            vn = nricp.vertex_normals(v, bfaces)[vi]
+            ok = (qd < max_dist) & ((vn * qn).sum(1) > 0.5)
+            if ok.sum() > 10:
+                if reverse_trim < 100:
+                    ok &= np.abs(rq) <= np.percentile(np.abs(rq[ok]), reverse_trim)
+                vi, qn, rq = vi[ok], qn[ok], rq[ok]
+                jr = np.concatenate([(dvp[vi] * qn[:, :, None]).sum(1), (cols[vi] * qn[:, :, None]).sum(1), qn], 1)
+                s = np.sqrt(reverse * max(w.sum(), 1) / len(rq))   # both directions weigh alike
+                J = np.concatenate([J, jr * s])
+                rr = np.concatenate([rr, rq * s])
         scale = max(w.sum(), 1) * 1e-3
-        regw = np.r_[np.full(len(ph), pheno_reg), np.full(len(lc), local_reg), np.zeros(3)] * scale
+        # a local change that moves only a small part (fingers, ears) is held back less: with
+        # the whole body's weight on it, it could never reach the fingers. Broad ones keep
+        # the full weight, so they don't take over from the body-shape sliders.
+        if not second:
+            regw = np.r_[np.full(len(ph), pheno_reg), np.full(len(lc), local_reg), np.zeros(3)] * scale
+            prior = np.r_[ph - 0.5, lc, np.zeros(3)] * regw
+        else:
+            if support is None:
+                support = np.clip((np.abs(cols).sum(1) > 1e-7).mean(0) / SMALL_PART, 0.1, 1.0)
+            regw = np.r_[np.full(len(ph), 10.0), small_reg * support, np.zeros(3)] * scale  # phenotypes held
+            prior = np.r_[np.zeros(len(ph)), lc, np.zeros(3)] * regw
         # damped normal equations, pulled towards the neutral values (0.5 phenotypes, 0 local)
         A = J.T @ J + np.diag(regw + 1e-9)
-        prior = np.r_[ph - 0.5, lc, np.zeros(3)] * regw
         step = np.linalg.solve(A, -(J.T @ rr) - prior)
         ph = np.clip(ph + step[:len(ph)], 0.0, 1.0)
         lc = np.clip(lc + step[len(ph):len(ph) + len(lc)], -1.0, 1.0)
@@ -115,7 +160,7 @@ def fit_sliders(base, target: np.ndarray, target_faces: np.ndarray, phenotypes=N
     r = ((v - target[j]) * tn[j]).sum(1)
     w = use & (dist < max_dist)
     rms = float(np.sqrt((r[w] ** 2).mean())) if w.any() else float("nan")
-    hist.append(dict(iteration=iterations, rms=rms, matched=float(w.mean())))
+    hist.append(dict(iteration=total, rms=rms, matched=float(w.mean())))
     return SliderFit(dict(zip(pl, ph.round(5).tolist())), {k: round(float(x), 5) for k, x in zip(ll, lc) if abs(x) > 1e-4},
                      v, t, rms, hist)
 
