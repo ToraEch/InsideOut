@@ -52,84 +52,104 @@ def pores(res: int, texel_m: float, p: Pores = Pores(), density=None, seed: int 
     and depth scale with it; 0 = no pores)."""
     rng = np.random.default_rng(seed)
     pts = _points(res, p.spacing / texel_m, p.jitter, rng)
+    size = rng.uniform(0.6, 1.6, len(pts))
     h = np.zeros((res, res))
     r_tx = max(p.radius / texel_m, 0.5)
     k = int(np.ceil(3 * r_tx * 1.6))
-    yy, xx = np.mgrid[-k:k + 1, -k:k + 1]
-    for (y, x), s in zip(pts, rng.uniform(0.6, 1.6, len(pts))):
-        iy, ix = int(y), int(x)
-        w = 1.0 if density is None else float(density[min(iy, res - 1), min(ix, res - 1)])
-        if w <= 0:
-            continue
-        rr = r_tx * s * (0.5 + 0.5 * w)
-        blob = -p.depth * w * np.exp(-((yy + iy - y) ** 2 + (xx + ix - x) ** 2) / (2 * rr * rr))
-        y0, x0 = iy - k, ix - k
-        ys, xs = slice(max(y0, 0), min(y0 + 2 * k + 1, res)), slice(max(x0, 0), min(x0 + 2 * k + 1, res))
-        by, bx = slice(ys.start - y0, ys.stop - y0), slice(xs.start - x0, xs.stop - x0)
-        h[ys, xs] = np.minimum(h[ys, xs], blob[by, bx])
+    iy, ix = pts[:, 0].astype(int), pts[:, 1].astype(int)
+    w = np.ones(len(pts)) if density is None else density[np.minimum(iy, res - 1), np.minimum(ix, res - 1)]
+    on = w > 0
+    pts, size, iy, ix, w = pts[on], size[on], iy[on], ix[on], w[on]
+    rr = r_tx * size * (0.5 + 0.5 * w)
+    for dy in range(-k, k + 1):                    # every pore at once, one window offset at a time
+        for dx in range(-k, k + 1):
+            py, px = iy + dy, ix + dx
+            inside = (py >= 0) & (py < res) & (px >= 0) & (px < res)
+            val = -p.depth * w * np.exp(-((py - pts[:, 0]) ** 2 + (px - pts[:, 1]) ** 2) / (2 * rr * rr))
+            np.minimum.at(h, (py[inside], px[inside]), val[inside])
     return h
 
 
 def furrow_edges(res: int, texel_m: float, f: Furrows = Furrows(), seed: int = 0, angles_map=None):
     """Seed points and the edges between them (index pairs) of the wrinkle network.
-    ``angles_map``: optional (res, res, 2) degrees, the two directions per texel."""
+    ``angles_map``: optional (res, res, 2) degrees, the two directions per texel.
+
+    The seeds lie on a jittered grid, so each one's near neighbours are among the grid
+    cells two steps around it: all of them are compared at once (vectorised)."""
     rng = np.random.default_rng(seed)
     pts = _points(res, f.spacing / texel_m, 0.8, rng)
-    edges = set()
+    n = int(round(np.sqrt(len(pts))))
+    if n * n != len(pts) or n < 2:
+        return pts, np.zeros((0, 2), int)
+    P = pts.reshape(n, n, 2)
+    idx = np.arange(n * n).reshape(n, n)
+    offs = [(di, dj) for di in range(-2, 3) for dj in range(-2, 3) if (di, dj) != (0, 0)]
+    D = np.full((len(offs), n, n), np.inf)
+    J = np.full((len(offs), n, n), -1)
+    for o, (di, dj) in enumerate(offs):
+        ys = slice(max(-di, 0), n - max(di, 0))
+        xs = slice(max(-dj, 0), n - max(dj, 0))
+        yd = slice(max(di, 0), n - max(-di, 0))
+        xd = slice(max(dj, 0), n - max(-dj, 0))
+        d = P[yd, xd] - P[ys, xs]
+        D[o, ys, xs] = np.hypot(d[..., 0], d[..., 1])
+        J[o, ys, xs] = idx[yd, xd]
+    k = min(f.neighbours, len(offs))
+    near = np.argpartition(D, k - 1, axis=0)[:k]                          # (k, n, n)
+    nj = np.take_along_axis(J, near, 0).reshape(k, -1)
+    ni = np.broadcast_to(idx.reshape(1, -1), nj.shape)
+    ok = nj >= 0
+    a_i, a_j = ni[ok], nj[ok]
+    d = pts[a_j] - pts[a_i]
+    ang = np.arctan2(d[:, 0], d[:, 1])                                    # UV angle: x is u, y is v (rows)
+    if angles_map is None:
+        a1 = np.full(len(a_i), np.radians(f.angles[0]))
+        a2 = np.full(len(a_i), np.radians(f.angles[1]))
+    else:
+        yy = np.minimum(pts[a_i, 0].astype(int), res - 1)
+        xx = np.minimum(pts[a_i, 1].astype(int), res - 1)
+        a1, a2 = np.radians(angles_map[yy, xx, 0]), np.radians(angles_map[yy, xx, 1])
     tol = np.radians(f.tolerance)
-    k = f.neighbours
-    # nearest neighbours by grid bucketing
-    cell = f.spacing / texel_m * 2.5
-    keys = np.floor(pts / cell).astype(int)
-    buckets: dict = {}
-    for i, kk in enumerate(map(tuple, keys)):
-        buckets.setdefault(kk, []).append(i)
-    for i, (y, x) in enumerate(pts):
-        ky, kx = keys[i]
-        cand = [j for dy in (-1, 0, 1) for dx in (-1, 0, 1) for j in buckets.get((ky + dy, kx + dx), ()) if j != i]
-        if not cand:
-            continue
-        c = np.array(cand)
-        d = pts[c] - pts[i]
-        dist = np.hypot(d[:, 0], d[:, 1])
-        order = np.argsort(dist)[:k]
-        if angles_map is None:
-            a1, a2 = np.radians(f.angles)
-        else:
-            a1, a2 = np.radians(angles_map[min(int(y), res - 1), min(int(x), res - 1)])
-        for o in order:
-            ang = np.arctan2(d[o, 0], d[o, 1])              # UV angle: x is u, y is v (rows)
-            for a in (a1, a2):
-                diff = np.abs((ang - a + np.pi / 2) % np.pi - np.pi / 2)  # undirected
-                if diff < tol:
-                    edges.add((min(i, c[o]), max(i, c[o])))
-                    break
-    return pts, np.array(sorted(edges), int).reshape(-1, 2)
+
+    def undirected(x):
+        return np.abs((x + np.pi / 2) % np.pi - np.pi / 2)
+    keep = (undirected(ang - a1) < tol) | (undirected(ang - a2) < tol)
+    e = np.sort(np.stack([a_i[keep], a_j[keep]], 1), 1)
+    return pts, np.unique(e, axis=0).reshape(-1, 2)
 
 
 def furrows(res: int, texel_m: float, f: Furrows = Furrows(), density=None, seed: int = 0,
             angles_map=None) -> np.ndarray:
-    """(res, res) height in metres: V grooves along the network's edges."""
+    """(res, res) height in metres: V grooves along the network's edges. Each edge is
+    sampled every quarter texel and the samples splat a V profile into their texel window
+    (np.minimum.at), all edges at once."""
     pts, edges = furrow_edges(res, texel_m, f, seed, angles_map)
     h = np.zeros((res, res))
+    if not len(edges):
+        return h
     half = max(f.width / texel_m / 2, 0.75)
     rng = np.random.default_rng(seed + 1)
-    for (a, b), s in zip(edges, rng.uniform(0.5, 1.3, len(edges))):
-        pa, pb = pts[a], pts[b]
-        lo = np.floor(np.minimum(pa, pb) - half - 1).astype(int)
-        hi = np.ceil(np.maximum(pa, pb) + half + 1).astype(int)
-        lo = np.maximum(lo, 0)
-        hi = np.minimum(hi, res - 1)
-        if (hi < lo).any():
-            continue
-        yy, xx = np.mgrid[lo[0]:hi[0] + 1, lo[1]:hi[1] + 1]
-        q = np.stack([yy + 0.5, xx + 0.5], -1)
-        ab = pb - pa
-        t = np.clip(((q - pa) @ ab) / max(ab @ ab, 1e-9), 0, 1)
-        dist = np.linalg.norm(q - (pa + t[..., None] * ab), axis=-1)
-        w = 1.0 if density is None else density[yy, xx]
-        g = -f.depth * s * w * np.clip(1 - dist / half, 0, 1)
-        h[yy, xx] = np.minimum(h[yy, xx], g)
+    scale = rng.uniform(0.5, 1.3, len(edges))
+    pa, pb = pts[edges[:, 0]], pts[edges[:, 1]]
+    m = np.maximum(np.ceil(np.linalg.norm(pb - pa, axis=1) / 0.25).astype(int), 1) + 1
+    ei = np.repeat(np.arange(len(edges)), m)
+    t = (np.arange(m.sum()) - np.repeat(np.cumsum(m) - m, m)) / np.repeat(m - 1, m)
+    q = pa[ei] + (pb - pa)[ei] * t[:, None]                               # (samples, 2) texel coords
+    amp = f.depth * scale[ei]
+    if density is not None:
+        yy = np.clip(q[:, 0].astype(int), 0, res - 1)
+        xx = np.clip(q[:, 1].astype(int), 0, res - 1)
+        amp = amp * density[yy, xx]
+    r = int(np.ceil(half)) + 1
+    base = np.floor(q).astype(int)
+    for dy in range(-r, r + 1):
+        for dx in range(-r, r + 1):
+            py, px = base[:, 0] + dy, base[:, 1] + dx
+            inside = (py >= 0) & (py < res) & (px >= 0) & (px < res)
+            dist = np.hypot(py + 0.5 - q[:, 0], px + 0.5 - q[:, 1])
+            val = -amp * np.clip(1 - dist / half, 0, 1)
+            sel = inside & (val < 0)
+            np.minimum.at(h, (py[sel], px[sel]), val[sel])
     return h
 
 
