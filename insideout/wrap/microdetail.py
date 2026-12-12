@@ -50,6 +50,13 @@ def head_regions(pos, mask, anchors):
     return np.where(mask, pore, 0.0), np.where(mask, fur, 0.0)
 
 
+def coarse_fade(texel_m: float, finest_m: float, full: float = 1.4, none: float = 2.0) -> float:
+    """1 on tiles whose texels are within ``full`` times the finest tile's, 0 beyond
+    ``none`` times. The body tile has ~2.6 times the head's texel size: drawn there, the
+    same pores came out several texels wide, and the cavity step drew a seam at the neck."""
+    return float(np.clip((none - texel_m / finest_m) / (none - full), 0.0, 1.0))
+
+
 def generate(rig, res: int = 4096, seed: int = 1, tiles=None, folder: str | None = None):
     """Bake micro-detail layers for ``tiles`` (default: every tile). Returns a report."""
     body = rig.insideout.body
@@ -71,16 +78,27 @@ def generate(rig, res: int = 4096, seed: int = 1, tiles=None, folder: str | None
     disp_path = ts.udim_path(folder, rig.name, "displacement_micro")
     cav_path = ts.udim_path(folder, rig.name, "cavity_micro")
     rep = {}
+    sizes = {t: texel_size(points, tris, corner, uv, t, res) for t in tiles}
+    finest = min(sizes.values()) if sizes else 1.0
     for tile in sorted(st.tiles):
         if tile not in tiles:
             h = np.zeros((16, 16))
         else:
-            tx_m = texel_size(points, tris, corner, uv, tile, res)
+            tx_m = sizes[tile]
+            k = coarse_fade(tx_m, finest)
+            if k <= 0:
+                # texels too big for pores (the body tile at 4K is ~0.38 mm): a groove was
+                # several texels wide there, and its cavity drew a hard seam at the neck
+                h = np.zeros((16, 16))
+                rep[tile] = dict(texel_um=round(tx_m * 1e6, 2), depth_um=0.0, skipped="texels too coarse")
+                wvp._save_exr(np.repeat(h[..., None], 3, -1), disp_path.replace("<UDIM>", str(tile)), data=True)
+                wvp._save_exr(np.ones((16, 16, 3)), cav_path.replace("<UDIM>", str(tile)), data=True)
+                continue
             pore_w = fur_w = None
             if tile == udim.TILES["head"] and anchors is not None:
                 tx = vp.texels(points, tris, corner, uv, tile, res)
                 pore_w, fur_w = head_regions(tx.pos, tx.mask, anchors)
-            h = md.skin(res, tx_m, seed=seed + tile, pore_density=pore_w, furrow_density=fur_w)
+            h = md.skin(res, tx_m, seed=seed + tile, pore_density=pore_w, furrow_density=fur_w) * k
             rep[tile] = dict(texel_um=round(tx_m * 1e6, 2), depth_um=round(-float(h.min()) * 1e6, 1))
         wvp._save_exr(np.repeat(h[..., None], 3, -1), disp_path.replace("<UDIM>", str(tile)), data=True)
         cav = md.cavity(h, md.Furrows().depth) if h.any() else np.ones_like(h)

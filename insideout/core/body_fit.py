@@ -61,8 +61,8 @@ def fit_sliders(base, target: np.ndarray, target_faces: np.ndarray, phenotypes=N
                 iterations: int = 10, use: np.ndarray | None = None, local_reg: float = 0.02,
                 pheno_reg: float = 0.002, max_dist: float = 0.08, symmetric: bool = True, shift=None,
                 matrices: np.ndarray | None = None, reverse: float = 1.0, reverse_points: int = 20000,
-                reverse_trim: float = 100.0, reverse_iterations: int = 4,
-                small_reg: float = 0.0005) -> SliderFit:
+                reverse_trim: float = 100.0, reverse_iterations: int = 6,
+                small_reg: float = 0.0005, second_labels=None) -> SliderFit:
     """Fit slider values so the base body matches ``target``. ``use``: base vertices that take
     part (default all); leave out eyes, teeth and anything the target does not have.
     ``matrices``: (V, 4, 4) per-vertex skinning transforms from core.pose_fit, when the target
@@ -72,9 +72,11 @@ def fit_sliders(base, target: np.ndarray, target_faces: np.ndarray, phenotypes=N
     its surface); every target point also pulling its nearest base vertex can. Target
     points whose normal disagrees with that vertex's (lashes, the inside of the mouth) are
     left out, and optionally the worst ``100 - reverse_trim`` %. They run in
-    ``reverse_iterations`` extra rounds after the body shape has settled, with the
-    body-shape sliders held, so they reach the hands and ears without trading body shape
-    for local changes."""
+    ``reverse_iterations`` extra rounds after the body shape has settled, on the hands only
+    (``second_labels``, default every local change with "hand" in its name): everything
+    else is held, only the hand vertices and the target points nearest them take part, and
+    a round moves a slider at most 0.2. Run on the whole body, this round let a real scan's
+    lashes, mouth and clothing drag face and hand sliders to extremes (gate 7)."""
     pl = list(base.phenotype_labels)
     ll = list(base.local_change_labels)
     ph = np.array([float((phenotypes or {}).get(k, 0.5)) for k in pl])
@@ -98,6 +100,8 @@ def fit_sliders(base, target: np.ndarray, target_faces: np.ndarray, phenotypes=N
     use_idx = np.nonzero(use)[0]
     bfaces = base.faces() if reverse > 0 else None
     support = None
+    sec = np.array([(k in second_labels) if second_labels is not None else ("hand" in k) for k in ll])
+    sec_region = None
     total = iterations + (reverse_iterations if reverse > 0 else 0)
     for it in range(total):
         second = it >= iterations          # hands, ears and other small parts, both ways
@@ -121,11 +125,18 @@ def fit_sliders(base, target: np.ndarray, target_faces: np.ndarray, phenotypes=N
         jl = (cols * nrm[:, :, None]).sum(1)
         J = np.concatenate([jp, jl, nrm], 1) * np.sqrt(w)[:, None]
         rr = r * np.sqrt(w)
-        if second and len(use_idx):
+        if second and sec_region is None:
+            sec_region = use & (np.abs(cols[:, :, sec]).sum((1, 2)) > 1e-7)
+        if second:
+            J = J * sec_region[:, None]
+            rr = rr * sec_region
+        if second and sec_region.any():
             q = target[tsub]
             qi, qd = nricp.nearest(q, v[use_idx])
             vi = use_idx[qi]
-            qn = tn[tsub]
+            near_hand = sec_region[vi]
+            q, qd, vi = q[near_hand], qd[near_hand], vi[near_hand]
+            qn = tn[tsub][near_hand]
             rq = ((v[vi] - q) * qn).sum(1)
             vn = nricp.vertex_normals(v, bfaces)[vi]
             ok = (qd < max_dist) & ((vn * qn).sum(1) > 0.5)
@@ -147,11 +158,18 @@ def fit_sliders(base, target: np.ndarray, target_faces: np.ndarray, phenotypes=N
         else:
             if support is None:
                 support = np.clip((np.abs(cols).sum(1) > 1e-7).mean(0) / SMALL_PART, 0.1, 1.0)
-            regw = np.r_[np.full(len(ph), 10.0), small_reg * support, np.zeros(3)] * scale  # phenotypes held
-            prior = np.r_[np.zeros(len(ph)), lc, np.zeros(3)] * regw
+            held = 1e3
+            regw = np.r_[np.full(len(ph), held), np.where(sec, small_reg * support, held),
+                         np.full(3, held)] * scale
+            prior = np.r_[np.zeros(len(ph)), np.where(sec, lc, 0.0), np.zeros(3)] * regw
         # damped normal equations, pulled towards the neutral values (0.5 phenotypes, 0 local)
         A = J.T @ J + np.diag(regw + 1e-9)
         step = np.linalg.solve(A, -(J.T @ rr) - prior)
+        if second:
+            step = np.clip(step, -0.2, 0.2)
+            step[:len(ph)] = 0.0
+            step[len(ph):len(ph) + len(lc)][~sec] = 0.0
+            step[-3:] = 0.0
         ph = np.clip(ph + step[:len(ph)], 0.0, 1.0)
         lc = np.clip(lc + step[len(ph):len(ph) + len(lc)], -1.0, 1.0)
         t = t + step[-3:]

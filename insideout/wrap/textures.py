@@ -244,7 +244,7 @@ def _skin_colour(nt, rig, melanin, blood, detail, x, y):
     return col
 
 
-CAVITY_COLOUR = 0.5   # how much of the cavity map darkens the skin colour
+CAVITY_COLOUR = 0.1   # how much of the cavity map darkens the skin colour (0.5 drew brown cracks)
 
 
 def build(rig, body=None):

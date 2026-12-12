@@ -68,3 +68,11 @@ def test_short_fingers_are_pulled_long():
     err2 = np.linalg.norm(both.vertices - tv, axis=1)[use].max()
     assert err2 < 0.012 and err2 < 0.5 * err1, (err1, err2)
     assert both.local_changes["l-hand-fingers-length-incr"] > 0.6
+    # the hand round moves hand sliders only: body shape and everything else as before
+    assert both.phenotypes == one_way.phenotypes
+    for k, x in one_way.local_changes.items():
+        if "hand" not in k:
+            assert both.local_changes.get(k, 0.0) == pytest.approx(x, abs=1e-6), k
+    face = np.zeros(b.vertex_count, bool)
+    face[(tv[:, 2] > np.percentile(tv[:, 2], 90))] = True
+    assert np.abs(both.vertices[face] - one_way.vertices[face]).max() < 1e-6

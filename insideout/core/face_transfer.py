@@ -482,3 +482,40 @@ def close_lids(verts: np.ndarray, faces: np.ndarray, shapes: dict, anchors: dict
             d[li, 2] += step * w * (gap[nn, 2] - p[:, 2])
         out[name] = d
     return out
+
+
+def pupil_opening(points: np.ndarray, faces: np.ndarray, centre, radius: float, n: int = 61,
+                  span: float = 0.5) -> np.ndarray | None:
+    """Centre of a pupil opening seen from the front (-Y). Rays along +Y over the middle of
+    the eye (``span`` of ``radius`` either side of ``centre``) count the surfaces they
+    cross: through the ICT eyeball's iris shell a ray crosses six (cornea, the thick iris
+    wall, the back), through the pupil two fewer. The opening is where the count drops;
+    the clear cornea in front of it is no obstacle. Needs no boundary edges and no
+    spherical eye. None when every ray crosses the same."""
+    c = np.asarray(centre, float)
+    r = float(radius)
+    xs = np.linspace(-span * r, span * r, n)
+    X, Z = np.meshgrid(xs, xs)
+    X, Z = X.ravel(), Z.ravel()
+    P = np.asarray(points, float)[_triangles(faces)]
+    e1, e2 = P[:, 1] - P[:, 0], P[:, 2] - P[:, 0]
+    d = np.array([0.0, 1.0, 0.0])
+    pv = np.cross(d, e2)
+    det = (e1 * pv).sum(1)
+    ok = np.abs(det) > 1e-12
+    inv = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0)
+    y0 = c[1] - 4 * r
+    count = np.zeros(len(X), int)
+    for i in range(len(X)):
+        o = np.array([c[0] + X[i], y0, c[2] + Z[i]])
+        tv = o - P[:, 0]
+        u = (tv * pv).sum(1) * inv
+        q = np.cross(tv, e1)
+        w = (q @ d) * inv
+        t = (q * e2).sum(1) * inv
+        count[i] = int((ok & (u >= 0) & (w >= 0) & (u + w <= 1) & (t > 0)).sum())
+    mode = np.bincount(count).argmax()
+    hole = count <= mode - 2
+    if hole.sum() < 3 or hole.mean() > 0.3:
+        return None
+    return np.array([c[0] + X[hole].mean(), c[1] - r, c[2] + Z[hole].mean()])

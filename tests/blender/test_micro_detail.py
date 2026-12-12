@@ -51,3 +51,13 @@ def test_generate_layers(tmp_path):
                                      teeth=(0, 0, 0)))
     assert pore.max() == 0.0 and fur.min() == pytest.approx(0.4)
     assert bpy.ops.insideout.micro_detail.poll()
+
+
+def test_coarse_tiles_get_no_micro_detail(tmp_path):
+    from insideout.wrap import microdetail as wm
+    assert wm.coarse_fade(0.000145, 0.000145) == 1.0
+    assert wm.coarse_fade(0.000377, 0.000145) == 0.0        # the body tile next to the head
+    rig = _char("HeroC")
+    rep = wm.generate(rig, res=256, seed=3, tiles=[1001, 1002], folder=str(tmp_path))
+    assert rep[1002].get("skipped") and rep[1002]["depth_um"] == 0.0
+    assert rep[1001]["depth_um"] > 5

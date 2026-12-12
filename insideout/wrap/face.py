@@ -225,13 +225,17 @@ def _parts_mesh(rig, ict, fit):
         shells = _shells(f, sl, pts)
         # the ICT eyeball has a real pupil opening, off its mean point: the painted pupil
         # is centred on that opening, or the eye shows two pupils side by side
-        hole = None
-        for shell in shells:
-            sh = np.zeros(len(idx), bool)
-            sh[shell] = True
-            hole = ft.opening_centre(pts, f[sh[f[:, 0]]], pts[shell].mean(0))
-            if hole is not None:
-                break
+        eye_pts = np.concatenate(shells)
+        sh = np.zeros(len(idx), bool)
+        sh[eye_pts] = True
+        ef = f[sh[f[:, 0]]]
+        ec = pts[eye_pts].mean(0)
+        er = float(np.linalg.norm(pts[shells[-1]] - pts[shells[-1]].mean(0), axis=1).mean())
+        # the ICT eyeball is a closed, thick shell: the opening shows as a tunnel to rays
+        # from the front (opening_centre, looking for boundary edges, found none)
+        hole = ft.pupil_opening(pts, ef, ec, er)
+        if hole is None:
+            hole = ft.opening_centre(pts, ef, ec)
         for k, shell in enumerate(shells):
             c = pts[shell].mean(0)
             if hole is not None:
