@@ -16,8 +16,34 @@ env:
   BPY_VERSION: "5.3.1"
 
 jobs:
+  plan:
+    # Pull requests that only touch docs or notes (*.md, docs/, LICENSE) skip every test. Matrix jobs carry
+    # required check names, and a skipped matrix job never reports them, so those run on a cheap Linux
+    # runner with every step skipped; the other jobs are simply skipped (counts as passed).
+    name: docs-only check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      code: ${{ steps.files.outputs.code }}
+    steps:
+      - id: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then echo "code=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          files=$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files?per_page=100" --paginate --jq '.[].filename')
+          if [ -n "$files" ] && ! echo "$files" | grep -qvE '(\.md$|^docs/|^LICENSE)'; then
+            echo "code=false" >> "$GITHUB_OUTPUT"; echo "::notice::Docs-only change: tests skipped."
+          else
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          fi
+
   bake:
     name: Bake Anny base and ICT face
+    needs: [plan]
+    if: needs.plan.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -63,6 +89,8 @@ jobs:
 
   lint:
     name: Lint
+    needs: [plan]
+    if: needs.plan.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -74,8 +102,9 @@ jobs:
 
   unit:
     name: Unit + property tests (${{ matrix.os }}, Python ${{ matrix.python }})
-    needs: bake
-    runs-on: ${{ matrix.os }}
+    needs: [plan, bake]
+    if: ${{ !cancelled() && !failure() }}
+    runs-on: ${{ needs.plan.outputs.code == 'true' && matrix.os || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -83,21 +112,27 @@ jobs:
         python: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
+        if: needs.plan.outputs.code == 'true'
       - uses: actions/download-artifact@v4
+        if: needs.plan.outputs.code == 'true'
         with:
           name: anny-base
           path: insideout/data
       - uses: actions/setup-python@v5
+        if: needs.plan.outputs.code == 'true'
         with:
           python-version: ${{ matrix.python }}
       - run: pip install numpy pytest pytest-cov hypothesis usd-core
+        if: needs.plan.outputs.code == 'true'
       - name: Unit, golden and property tests (core coverage must stay above 95%)
+        if: needs.plan.outputs.code == 'true'
         run: python -m pytest -q tests/unit tests/property --cov=insideout.core --cov-report=term --cov-fail-under=95
 
   blender:
     name: Blender ${{ matrix.os == 'windows-latest' && 'Windows' || 'Linux' }} tests (bpy, monkey, crash, huge)
-    needs: bake
-    runs-on: ${{ matrix.os }}
+    needs: [plan, bake]
+    if: ${{ !cancelled() && !failure() }}
+    runs-on: ${{ needs.plan.outputs.code == 'true' && matrix.os || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -108,26 +143,33 @@ jobs:
       INSIDEOUT_BUDGET_SCALE: "3"
     steps:
       - uses: actions/checkout@v4
+        if: needs.plan.outputs.code == 'true'
       - uses: actions/download-artifact@v4
+        if: needs.plan.outputs.code == 'true'
         with:
           name: anny-base
           path: insideout/data
       - uses: actions/setup-python@v5
+        if: needs.plan.outputs.code == 'true'
         with:
           python-version: "3.13"
-      - if: runner.os == 'Linux'
+      - if: needs.plan.outputs.code == 'true' && (runner.os == 'Linux')
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*  # packages.microsoft.com answers 403 on the runner image
           sudo apt-get update -qq
           sudo apt-get install -y -qq libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libxkbcommon0 libsm6
       - run: pip install "bpy==${{ env.BPY_VERSION }}" pytest pytest-cov
-      - if: runner.os == 'Linux'  # Pixar USD checks of published packages (on Windows its DLLs clash with bpy's)
+        if: needs.plan.outputs.code == 'true'
+      - if: needs.plan.outputs.code == 'true' && (runner.os == 'Linux')  # Pixar USD checks of published packages (on Windows its DLLs clash with bpy's)
         run: pip install usd-core
       - name: Blender tests (coverage of the whole add-on must stay above 72%)
+        if: needs.plan.outputs.code == 'true'
         run: python -m pytest -q tests/blender --durations=10 --cov=insideout --cov-report=term --cov-fail-under=72
 
   gui:
     name: Real Blender UI under a virtual display
-    needs: bake
+    needs: [plan, bake]
+    if: needs.plan.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -155,25 +197,32 @@ jobs:
 
   package:
     name: Build and install the extension (${{ matrix.os }})
-    needs: [unit, blender, lint]
-    runs-on: ${{ matrix.os }}
+    needs: [plan, unit, blender, lint]
+    if: ${{ !cancelled() && !failure() }}
+    runs-on: ${{ needs.plan.outputs.code == 'true' && matrix.os || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
+        if: needs.plan.outputs.code == 'true'
       - uses: actions/download-artifact@v4
+        if: needs.plan.outputs.code == 'true'
         with:
           name: anny-base
           path: insideout/data
       - uses: actions/setup-python@v5
+        if: needs.plan.outputs.code == 'true'
         with:
           python-version: "3.13"
       - run: python tools/build_extension.py --out dist
+        if: needs.plan.outputs.code == 'true'
       - uses: ./.github/actions/blender
+        if: needs.plan.outputs.code == 'true'
         id: blender
       - name: Install into a clean Blender profile and self-test
+        if: needs.plan.outputs.code == 'true'
         shell: bash
         env:
           BLENDER_USER_RESOURCES: ${{ runner.temp }}/blender-user
@@ -181,7 +230,7 @@ jobs:
           zip=$(ls dist/*.zip)
           "${{ steps.blender.outputs.exe }}" --factory-startup --command extension install-file -r user_default --enable "$zip"
           "${{ steps.blender.outputs.exe }}" -b --factory-startup --python tools/package_selftest.py
-      - if: runner.os == 'Linux'
+      - if: needs.plan.outputs.code == 'true' && (runner.os == 'Linux')
         uses: actions/upload-artifact@v4
         with:
           name: insideout-extension
