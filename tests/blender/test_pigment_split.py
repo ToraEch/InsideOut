@@ -74,3 +74,37 @@ def test_split_needs_a_painting():
     _char("HeroB")
     with pytest.raises(RuntimeError):
         bpy.ops.insideout.split_pigments()
+
+
+def test_flush_shows_on_cheeks_more_than_forehead(tmp_path):
+    from insideout.base import builder
+    from insideout.core import texstack as ts
+    from insideout.core import udim
+    from insideout.core import viewpaint as vp
+    from insideout.wrap import face
+    from insideout.wrap import pigments as wp
+    from insideout.wrap import textures
+    from insideout.wrap import viewpaint as wvp
+    rig = _char("HeroF")
+    path = wp.bake_flush(rig, res=256, folder=str(tmp_path))
+    st = textures.stack(rig)
+    assert [la.kind for la in st.layers if la.map == "flush"].count("MASK") == 1
+    m = wp._load_raw(path.replace("<UDIM>", str(udim.TILES["head"])))[..., 0]
+    body = wp._load_raw(path.replace("<UDIM>", str(udim.TILES["body"])))[..., 0]
+    assert np.allclose(body, wp.FLUSH_BODY)
+    points, tris, corner, uv = wvp.mesh_arrays(rig.insideout.body)
+    tx = vp.texels(points, tris, corner, uv, udim.TILES["head"], 256)
+    verts, _, _ = builder.evaluate(rig.insideout)
+    a = face.head(verts).anchors
+    shift = points.mean(0) - verts.mean(0)
+
+    def at(p):
+        d = np.linalg.norm(tx.pos - (np.asarray(p) + shift), axis=-1)
+        d[~tx.mask] = np.inf
+        return m[np.unravel_index(np.argmin(d), d.shape)]
+    cheek = at(np.asarray(a["eye_l"]) + (0, -0.01, -0.035))
+    forehead = at(0.5 * (np.asarray(a["eye_l"]) + np.asarray(a["eye_r"])) + (0, 0, 0.05))
+    assert cheek > 0.8 and forehead < 0.4, (cheek, forehead)
+    # the material multiplies nb_flush by the mask
+    b, _ = ts.blood_controls(0.5, flush=1.0, flush_mask=0.25)
+    assert b == pytest.approx(0.5 * 1.3)
